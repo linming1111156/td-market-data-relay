@@ -57,7 +57,7 @@ try:
  import laya.train  # noqa: F401
 except ImportError:
  subprocess.run([sys.executable,'-m','pip','install','--disable-pip-version-check',
-  'laya==0.5.0','vegaml[learn]==0.17.2'],check=True)
+  'laya==0.5.0','vegaml[learn]==0.20.8'],check=True)
 import torch
 if not torch.cuda.is_available(): raise RuntimeError('CUDA requested for recursive fine-tuning but Kaggle did not allocate it')
 gpu_name=torch.cuda.get_device_name(0)
