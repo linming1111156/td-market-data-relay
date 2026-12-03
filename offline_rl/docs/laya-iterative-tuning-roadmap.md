@@ -2,13 +2,21 @@
 
 本页按当前仓库实现描述 GPU 微调路径。实时 kernel 状态和额度会变化；每次启动前都必须查询 Kaggle CLI，不要把文档里的历史额度或运行状态当作实时值。原始 capture、准备数据、checkpoint、预测和完整运行报告保留在 Kaggle。
 
-## 循环深度实验（2026-11-25，待 GPU 对照）
+## 最新状态（截至 2026-12-04）
+
+- `gpu-recursive-round-v62` 已在固定 GPU notebook `minglinl99/laya-gpu-finetune` version 31 完成，日志确认 CUDA、2 张 Tesla T4 和 3 个分支。准备集 1,596 行，训练器实际使用 1,437 条；冻结留出 355 行。Relay 准备缓存命中，加入 270 条新训练行；重复或冲突行按日志跳过。
+- 分支结果：RLCD depth 1 用 0.057072 GPU 小时，accuracy 0.107、macro-F1 0.0645、费用后 net PnL -10,744.823 bps；soft-ce depth 1 用 0.059032 小时，指标相同；soft-ce depth 2 用 0.107687 小时，accuracy 0.1887、macro-F1 0.1465、费用后 net PnL -9,474.842 bps。depth 1 两支在 355 条留出上都预测为 short；depth 2 指标相对较好，但三个分支费用后 PnL 都为负，不能判为交易效果改善。
+- 三支合计实际训练 GPU 时间 0.223791 小时。官方额度训练前已用 0.73 小时，完成后已用 1.02 小时、剩余 28.98/30 小时；刷新时间为 2026-12-05 00:00 UTC。
+- feedback round `gpu-recursive-round-v63` 已由既有 feedback kernel version 24 发布到累计体验数据 version 66（Ready）：新增 355 条已验证逐样本结果，累计 1,795 条决策（1,780 有效、15 无效）。固定清单 round ID 仍为 `v105-relay-v49-15m-edge0-utcday-v1`；最近一次模型 feedback ID 为 v63。
+- Relay 增量数据 version 69（Ready，2026-12-03 发布）。固定 Relay 同步 notebook version 21 正在运行；完成后检查是否有晚于本轮 355 条留出的新鲜时间段，再更新 CPU 数据准备。下一轮 GPU 微调必须使用累计体验 version 66 和新的无重叠留出，不复用 v62 的评估行。
+
+## 循环深度实验（已完成首次 GPU 对照）
 
 Laya 使用 28 层 ModernBERT encoder。训练入口由 `laya.train.finetune()` 内部创建模型，因此普通训练参数无法直接改变 encoder 深度。当前代码新增可选 `--recurrent-depth 2`：保留原来的 28 个参数块，并让每个块在一次前向计算中连续执行两次，共享同一组权重；它不增加参数量，但大约增加一倍 encoder 计算。默认值仍为 1，旧训练路径不变。
 
-使用既有 GPU 项目做配对对照时，可给 shell `train` 命令添加 `--recurrent-depth-ablation`。它在同一份训练/留出切分上执行 RLCD depth 1、soft-ce depth 1 和 soft-ce depth 2。比较 depth 1 与 depth 2 时只改变循环次数，其他 soft-ce 设置保持一致。深度循环可能提高或降低准确率，当前没有实验结果证明会变好；评估样本很少时只记录观察值，不宣布胜出。该对照尚未在 Kaggle GPU 上运行，后续需按常规检查 Session 与 CUDA，并在日志中记录深度、耗时及冻结指标。
+使用既有 GPU 项目做配对对照时，可给 shell `train` 命令添加 `--recurrent-depth-ablation`。首次实验是 `gpu-recursive-round-v62`：在同一训练/留出切分上执行 RLCD depth 1、soft-ce depth 1 和 soft-ce depth 2。depth 2 的分类指标较高，但费用后 PnL 仍为负；现有结果不足以支持“循环让交易决策更准确”的结论，后续只在有新鲜留出时继续配对比较。
 
-## 当前进度（截至 2026-11-23 17:52 UTC）
+## 历史进度（截至 2026-11-23 17:52 UTC）
 
 - Relay 同步沿用 `minglinl99/laya-kaggle-relay-increment-sync-main` version 15 完成，累计数据集发布为 increment version 64（Ready）：新增 4 个 capture ID，累计 618 个归档、923,031,393 输入字节，0 个无效项、0 个 remote loss record；manifest SHA-256 `064770acd1c970e18d06c380b7c85fb9ac45aa64063416f761260137a8ef065a`。原有 CPU 数据准备项目 version 13 已完成并留在 Kaggle，895 条训练、239 条候选评估；日志明确 `trained: false`，只是数据准备。
 - 同一 GPU notebook 上的 version 24 最终变为 `CANCEL_ACKNOWLEDGED`，没有训练日志；官方 GPU 已用 13.31h，剩余 16.69h。网页显示旧 Draft Session 为 off。之后在 Kaggle 网页重新打开固定 notebook 的 Interactive Session，网页明确显示 `Interactive Session: Running (just now)`、Active Events 有 1 个交互 session；Draft Session 仍显示 off。随后在同一个 notebook slug 推送 version 25，输入 paper-trade v64、Relay increment v64、CPU preparation v13，请求 T4 ×2、计划 3 GPU 小时。
