@@ -80,7 +80,9 @@ $SCRIPT feedback gpu-recursive-round-v67 --evaluation-confirmed
 
 ## 周期循环
 
-周期触发适合用于**定时查看状态**，不要把完整训练无条件放进 cron：新 capture、成熟 outcome、未使用的留出窗口和 GPU Session 状态都需要先确认。可每 30 分钟记一次状态：
+VPS 通常每小时闭合一个 `.jsonl.zst` capture；它供后续扩充训练/留出数据，不会自动修复累计旧样本。Relay 默认保留 73 小时，但磁盘配额可能提前删档，因此按**每天一次**同步，再对这批更新运行一次 CPU 数据准备即可；不需要循环拉取最新小时文件。`no_new_captures` 表示本次 Relay 保留索引里的 ID 已全部在累计数据集中，不表示最新文件缺少 ID。
+
+周期触发只用于**定时查看状态**，不要把同步和完整训练无条件放进 cron：新 capture、成熟 outcome、未使用的留出窗口和 GPU Session 状态都需要先确认。可每 30 分钟记一次状态（这条 cron 不会同步数据）：
 
 ```cron
 */30 * * * * cd /Users/lin/project/td-market-data-relay && offline_rl/scripts/laya-kaggle-iteration.sh status >> /tmp/laya-kaggle-status.log 2>&1
@@ -96,3 +98,5 @@ done
 ```
 
 实际递归周期仍按上面的阶段顺序推进；GPU 完成并冻结评估、feedback 新版发布、标签成熟后，再启动下一轮。`cycle-help` 会打印阶段清单。Shell 每次只执行你明确调用的阶段，不会后台自行开始下一轮。
+
+每日数据批次按 `$SCRIPT relay` → 等待同步完成 → `$SCRIPT prepare` 执行一次。若没有新 capture，停止该批次；不要为获得模型效果重复跑相同索引。v70 的累计旧记录已在 v71 发布规范训练视图：优先用 `laya-training-history-v1.jsonl`，旧版输入则由递归准备器用已校验的顶层 context 规范化历史记录。

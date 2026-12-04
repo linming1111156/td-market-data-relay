@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+from collections import Counter
 from pathlib import Path
 
 
@@ -17,6 +18,7 @@ SINCE_UTC = "2026-11-20T08:01:05Z"
 def notebook_source(sync_source: str, supported_streams: tuple[str, ...],
                     since_utc: str = SINCE_UTC) -> str:
     source = r'''import hashlib, json, os, re, shutil, subprocess, sys, urllib.parse, urllib.request
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -105,15 +107,27 @@ try:
   try: old_ids.add(str(json.loads(meta_path.read_text()).get('capture_id','')))
   except (OSError,ValueError): continue
  new_ids={str(item['id']) for item in entries}-old_ids
+ ordered_entries=sorted(entries,key=lambda item:int(item.get('modified_at_unix_ns',0)))
+ now_ns=datetime.now(timezone.utc).timestamp()*1_000_000_000
+ latest_entries=[{'id':item.get('id'),'path':item.get('path'),
+   'modified_at_utc':datetime.fromtimestamp(int(item['modified_at_unix_ns'])/1_000_000_000,timezone.utc).isoformat(),
+   'age_hours':round((now_ns-int(item['modified_at_unix_ns']))/3_600_000_000_000,2),
+   'compressed':item.get('compressed'),'size_bytes':item.get('size_bytes')}
+   for item in ordered_entries[-8:] if isinstance(item.get('modified_at_unix_ns'),int)]
+ index_audit={'relay_index_entries':len(entries),'cumulative_capture_ids':len(old_ids),
+  'new_capture_ids':len(new_ids),'stream_counts':dict(sorted(Counter(str(item.get('stream','unknown')) for item in entries).items())),
+  'compressed_entries':sum(1 for item in entries if item.get('compressed') is True),
+  'latest_entries':latest_entries}
+ status('relay_index_audit',requested_since_utc=SINCE_UTC,**index_audit)
  if not entries:
   phase='no-new-captures'
   status('no_new_captures',requested_since_utc=SINCE_UTC,
-   relay_index_entries=0,cumulative_capture_ids=len(old_ids))
+   **index_audit)
   raise NoNewCaptures()
  if not new_ids:
   phase='no-new-captures'
   status('no_new_captures',requested_since_utc=SINCE_UTC,
-   relay_index_entries=len(entries),cumulative_capture_ids=len(old_ids))
+   **index_audit)
   raise NoNewCaptures()
 
  phase='prepare-sync-runtime'
@@ -192,7 +206,7 @@ try:
   status('publish_failed',sync_counts=manifest['counts'],stderr_tail=safe_stderr)
   raise RuntimeError('Kaggle dataset version publication failed')
  phase='complete'
- status('published',dataset_ref=DATASET_REF,sync_counts=manifest['counts'],
+ status('published',dataset_ref=DATASET_REF,sync_counts=manifest['counts'],index_audit=index_audit,
   archive_count=len(archives),manifest_sha256=hashlib.sha256((OUT/'relay-increment-manifest.json').read_bytes()).hexdigest())
 except NoNewCaptures:
  pass

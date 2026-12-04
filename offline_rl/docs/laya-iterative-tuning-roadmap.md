@@ -13,7 +13,10 @@
 - Relay version 25 随后发布 increment v73，新增 9 个 capture ID、0 个无效项，保留 352 条 remote loss records。CPU 数据准备 version 25 得到 1,688 条训练候选和 425 条评估候选；其中 421 条与累计体验 v70 重叠，只有 4 条新鲜留出（flat/long/short 为 1/1/2），新增 271 个训练时间戳。标签重算差异、缺失特征、切分内重复时间戳均为 0；因留出仅 4 行，不启动 GPU 训练。
 - Relay notebook version 26 再次检查后明确返回 `no_new_captures`（Relay 索引 2,702 条，累计 2,907 个 capture ID），没有发布 v74。当前最新 Relay 数据仍为 v73；未启动 CPU 准备或 GPU 微调。
 - Relay notebook version 27 于 2026-12-05 再次完成同步检查，日志明确返回 `no_new_captures`（Relay 索引仍为 2,702 条，累计仍为 2,907 个 capture ID）；数据集仍为 increment v73，没有发布新版本。本次只做 Relay 同步，没有开始数据准备、GPU 分配或模型微调，也没有复用 v66/v73 已评估留出。
-- 下一步：等待 Relay 出现比 v66 留出更新的 capture 后，从累计体验 v70 重新准备；只有新鲜留出行数足以形成有意义的探索性对照时，才在原 GPU notebook 启动 v67。最新官方额度查询仍为 3.16h 已用、26.84h 剩余；不复用已评估留出、不做 CPU 微调。
+- `no_new_captures` 表示 Relay 在当前保留索引里返回的 capture ID 都已存在于累计 Kaggle 数据集；不是说最新一小时文件没有 ID。一个 capture 是每个 stream/symbol 的闭合归档文件（通常每小时一个 `.jsonl.zst`）。正常流程每日同步一次、随后准备一次；30 分钟状态查看不触发数据同步。
+- **累计旧数据审计与训练视图清理完成。**Paper-trade v70 有 1,953 条记录：1,938 条有效成熟，15 条 invalid 全因 `duplicate_prior_round_decision_timestamp`。有效成熟记录的 source label、forward return、cost、market features 和 questions 与顶层字段一致；标签重算不匹配为 0。99 个重复时间戳组的训练相关标签/收益/成本/固定特征/questions 一致，但嵌套 `source_record.state.market_context` 过时或彼此不同；934/1,938 条与同一行已从冻结 Relay snapshot 校验回填的顶层 context 不一致。另有 1 条有效记录没有可验证 context。
+- Paper-trade dataset v71（Ready）新增 Kaggle 内的规范训练视图 `laya-training-history-v1.jsonl` 和来源清单：使用已校验顶层 context 规范化 934 条，折叠 99 条重复监督记录，排除 1 条缺失 context，生成 1,838 条唯一训练样本；原始 decision 和 quality 文件哈希未变，15 条 invalid 与所有真实 outcome 均保留。递归构建器现优先读取该训练视图；旧版本输入则按同一规则在 Kaggle 内规范化。
+- 下一步：每日同步一次 Relay 并准备一次；如有足够新鲜、未重叠的留出，再在原 GPU notebook 启动 v67。v73 当时只有 4 条新鲜留出，因此不能启动微调。最近官方额度为已用 3.16h、剩余 26.84h；不复用旧留出、不做 CPU 模型微调。
 - `gpu-recursive-round-v62` 已在固定 GPU notebook `minglinl99/laya-gpu-finetune` version 31 完成，日志确认 CUDA、2 张 Tesla T4 和 3 个分支。准备集 1,596 行，训练器实际使用 1,437 条；冻结留出 355 行。Relay 准备缓存命中，加入 270 条新训练行；重复或冲突行按日志跳过。
 - 分支结果：RLCD depth 1 用 0.057072 GPU 小时，accuracy 0.107、macro-F1 0.0645、费用后 net PnL -10,744.823 bps；soft-ce depth 1 用 0.059032 小时，指标相同；soft-ce depth 2 用 0.107687 小时，accuracy 0.1887、macro-F1 0.1465、费用后 net PnL -9,474.842 bps。depth 1 两支在 355 条留出上都预测为 short；depth 2 指标相对较好，但三个分支费用后 PnL 都为负，不能判为交易效果改善。
 - 三支合计实际训练 GPU 时间 0.223791 小时。官方额度训练前已用 0.73 小时，完成后已用 1.02 小时、剩余 28.98/30 小时；刷新时间为 2026-12-05 00:00 UTC。

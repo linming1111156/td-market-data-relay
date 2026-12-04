@@ -105,36 +105,85 @@ manifest=json.loads(manifest_path.read_text(encoding='utf-8'))
 
 decisions=read_jsonl(experience/'paper-trade-decisions.jsonl')
 historical={}; conflicting_timestamps=set(); rejected=Counter(); legacy_missing_source_hash=0
+canonical_context_rows=0; duplicate_supervision_rows_collapsed=0
+training_history_path=experience/'laya-training-history-v1.jsonl'
+training_view_source='reconciled_from_cumulative_rows'
 cumulative_timestamps={row.get('decision_time_unix_ms') for row in decisions
  if isinstance(row.get('decision_time_unix_ms'),int)
  and not isinstance(row.get('decision_time_unix_ms'),bool)}
-for row in decisions:
- ts=row.get('decision_time_unix_ms'); source=row.get('source_record')
- if row.get('record_type')!='paper_trade_decision' or row.get('record_validity')!='valid' or row.get('outcome_status')!='matured':
-  rejected['not_valid_matured_decision']+=1; continue
- if not isinstance(ts,int) or isinstance(ts,bool) or not isinstance(source,dict):
-  rejected['missing_timestamp_or_source_record']+=1; continue
- label=(source.get('expected') or {}).get('target_position')
- outcome=source.get('outcome') or {}
- forward=outcome.get('forward_mark_return_bps'); cost=outcome.get('round_trip_cost_bps')
- if (source.get('decision_time_unix_ms')!=ts or label not in ('flat','long','short')
-     or row.get('source_label')!=label
-     or not isinstance(source.get('state',{}).get('market_features'),dict)
-     or not isinstance(source.get('questions'),dict)
-     or not isinstance(forward,(int,float)) or not math.isfinite(float(forward))
-     or not isinstance(cost,(int,float)) or not math.isfinite(float(cost))
-     or row.get('forward_mark_return_bps')!=forward or row.get('round_trip_cost_bps')!=cost):
-  rejected['invalid_ground_truth_source']+=1; continue
- maturity=row.get('label_matures_at_unix_ms')
- if maturity!=ts+HORIZON_MINUTES*60_000:
-  rejected['invalid_label_maturity']+=1; continue
- if ts in conflicting_timestamps: continue
- previous=historical.get(ts)
- if previous is not None and canonical(previous)!=canonical(source):
-  # Keep the first mature source row when legacy data has a timestamp collision.
-  conflicting_timestamps.add(ts)
-  continue
- historical[ts]=source
+if training_history_path.is_file():
+ training_view_source='published_canonical_training_view_v1'
+ training_view_manifest=manifest.get('training_view') or {}
+ canonical_context_rows=int(training_view_manifest.get('verified_context_reconciled_rows') or 0)
+ duplicate_supervision_rows_collapsed=int(training_view_manifest.get('duplicate_rows_collapsed') or 0)
+ for source in read_jsonl(training_history_path):
+  ts=source.get('decision_time_unix_ms')
+  if (not isinstance(ts,int) or isinstance(ts,bool)
+      or not isinstance(source.get('state'),dict)
+      or not isinstance(source['state'].get('market_features'),dict)
+      or not isinstance(source.get('state',{}).get('market_context'),dict)
+      or not isinstance(source.get('questions'),dict)
+      or (source.get('expected') or {}).get('target_position') not in ('flat','long','short')):
+   rejected['invalid_published_training_view_row']+=1; continue
+  if ts in historical:
+   if canonical(historical[ts])!=canonical(source):
+    conflicting_timestamps.add(ts); historical.pop(ts,None)
+   else:
+    duplicate_supervision_rows_collapsed+=1
+   continue
+  if ts not in conflicting_timestamps: historical[ts]=source
+ rejected['source_invalid_rows_excluded_by_training_view']=int(
+  (manifest.get('training_view') or {}).get('invalid_source_rows') or 0)
+ rejected['source_context_unavailable_rows_excluded_by_training_view']=int(
+  (manifest.get('training_view') or {}).get('missing_or_invalid_verified_context_rows') or 0)
+else:
+ for row in decisions:
+  ts=row.get('decision_time_unix_ms'); source=row.get('source_record')
+  if row.get('record_type')!='paper_trade_decision' or row.get('record_validity')!='valid' or row.get('outcome_status')!='matured':
+   rejected['not_valid_matured_decision']+=1; continue
+  if not isinstance(ts,int) or isinstance(ts,bool) or not isinstance(source,dict):
+   rejected['missing_timestamp_or_source_record']+=1; continue
+  label=(source.get('expected') or {}).get('target_position')
+  outcome=source.get('outcome') or {}
+  forward=outcome.get('forward_mark_return_bps'); cost=outcome.get('round_trip_cost_bps')
+  if (source.get('decision_time_unix_ms')!=ts or label not in ('flat','long','short')
+      or row.get('source_label')!=label
+      or not isinstance(source.get('state',{}).get('market_features'),dict)
+      or not isinstance(source.get('questions'),dict)
+      or not isinstance(forward,(int,float)) or not math.isfinite(float(forward))
+      or not isinstance(cost,(int,float)) or not math.isfinite(float(cost))
+      or row.get('forward_mark_return_bps')!=forward or row.get('round_trip_cost_bps')!=cost):
+   rejected['invalid_ground_truth_source']+=1; continue
+  maturity=row.get('label_matures_at_unix_ms')
+  if maturity!=ts+HORIZON_MINUTES*60_000:
+   rejected['invalid_label_maturity']+=1; continue
+  # The verified backfill lives at the decision-record level. Older source_record
+  # copies may still contain the pre-backfill (or missing) context, so use the
+  # record-level context after checking that the fixed training features agree.
+  source=dict(source)
+  source_state=dict(source.get('state') or {})
+  if canonical(source_state.get('market_features'))!=canonical(row.get('features')):
+   rejected['cumulative_training_feature_source_mismatch']+=1; continue
+  context=row.get('market_context')
+  if (not isinstance(context,dict)
+      or context.get('schema')!='td_market_data_laya_point_in_time_context_v1'
+      or context.get('context_time_unix_ms')!=ts):
+   rejected['cumulative_missing_or_invalid_verified_context']+=1; continue
+  if source_state.get('market_context')!=context: canonical_context_rows+=1
+  source_state['market_context']=context
+  source['state']=source_state
+  if ts in conflicting_timestamps: continue
+  previous=historical.get(ts)
+  if previous is not None and canonical(previous)!=canonical(source):
+   # Exclude the entire timestamp only when labels, model inputs, or mature
+   # outcomes still differ after applying the verified point-in-time context.
+   conflicting_timestamps.add(ts)
+   historical.pop(ts,None)
+   continue
+  if previous is not None:
+   duplicate_supervision_rows_collapsed+=1
+   continue
+  historical[ts]=source
 rejected['conflicting_cumulative_timestamps']+=len(conflicting_timestamps)
 if not historical: raise ValueError('cumulative dataset has no verified matured labels for training')
 
@@ -254,6 +303,9 @@ report={'schema':'td_market_data_laya_prepare_result','version':1,
   'first_evaluation_minute_utc':eval_rows[0]['decision_time_unix_ms']//60_000,
   'fresh_relay_evaluation_rows':len(eval_rows)},
  'cumulative_matured_history_rows':len(historical),
+ 'cumulative_market_context_reconciled_rows':canonical_context_rows,
+ 'cumulative_duplicate_supervision_rows_collapsed':duplicate_supervision_rows_collapsed,
+ 'cumulative_training_history_source':training_view_source,
  'fresh_relay_train_rows_added':fresh_train_added,
  'fresh_relay_train_overlap_rows':fresh_train_overlap,
  'fresh_relay_evaluation_overlap_rows':overlap_eval,
@@ -262,6 +314,9 @@ report={'schema':'td_market_data_laya_prepare_result','version':1,
  'raw_relay_preparation_source':raw_preparation_source,
  'legacy_rows_without_source_record_hash':legacy_missing_source_hash,
  'conflicting_cumulative_timestamps':len(conflicting_timestamps),
+ 'cumulative_market_context_reconciled_rows':canonical_context_rows,
+ 'cumulative_duplicate_supervision_rows_collapsed':duplicate_supervision_rows_collapsed,
+ 'cumulative_training_history_source':training_view_source,
  'rejected_cumulative_rows':dict(sorted(rejected.items())),
  'source_experience_manifest_sha256':manifest_sha,
  'source_relay_manifest_sha256':relay_sha,
