@@ -37,15 +37,15 @@ $SCRIPT logs FEEDBACK
 # 逐阶段更新固定 Kaggle 项目
 $SCRIPT relay
 $SCRIPT prepare
-$SCRIPT train gpu-recursive-round-v64 0 --web-confirmed --encoder-unfreeze-ablation
-$SCRIPT feedback gpu-recursive-round-v65 --evaluation-confirmed
+$SCRIPT train gpu-recursive-round-v66 0 --web-confirmed --encoder-unfreeze-ablation
+$SCRIPT feedback gpu-recursive-round-v67 --evaluation-confirmed
 ```
 
 `train` 的第一个参数是**当前累计数据集最后一次已发布的 feedback round ID**，不是这次新训练的 ID。第二个参数是从 EgoLite Active Events 查到的其他 GPU 占用小时；若没有其他 GPU 任务，填 `0`。`--web-confirmed` 表示你已经在 EgoLite 打开原 GPU notebook，并查看 Draft Session 和 Active Events。脚本还会读取官方最新 quota，并把计划分支各自 3 小时一起计入额度。
 
 默认两支是 RLCD depth 1 与 soft-ce depth 1。可加 `--encoder-unfreeze-ablation`，改为相同 soft-ce depth 1 下 encoder 冻结/解冻配对；也可加 `--recurrent-depth-ablation`，再加入 soft-ce depth 2。两分支按每支 1.5 小时计划共预留 3 小时，三分支共预留 4.5 小时。所有对照在同一训练和留出切分上运行，结果必须看费用后 PnL，不能预先假定分类指标代表策略变好。
 
-`feedback` 的参数是**本次新训练要发布的 feedback round ID**，应使用未用过的序号。示例中，训练以 v61 为输入，冻结评估完成后把结果记为 v62；下一轮训练再传 v62。发布 feedback 前，`--evaluation-confirmed` 要求先在 GPU 日志确认实际 CUDA、所有计划分支完成、冻结评估已经落盘。若包含不同循环深度，feedback 会为每个 loss/depth 组合建立独立策略名，避免 depth 2 覆盖 depth 1 的结果。
+`feedback` 的参数是**本次新训练要发布的 feedback round ID**，应使用未用过的序号。当前 v66 训练已回写完成；示例展示下一次可用的 ID，但只有 Relay 同步到比 v66 留出更新的 capture 且数据审计通过后，才启动该命令。发布 feedback 前，`--evaluation-confirmed` 要求先在 GPU 日志确认实际 CUDA、所有计划分支完成、冻结评估已经落盘。若包含不同循环深度，feedback 会为每个 loss/depth 组合建立独立策略名，避免 depth 2 覆盖 depth 1 的结果。
 
 脚本会拒绝在固定 kernel 仍 Queued/Running 时再 push，避免重复提交；会要求 Relay 和 CPU 数据准备先完成，GPU 额度不足时停止，不会转 CPU。Relay/CPU/feedback 项目同样复用已有 slug。
 
