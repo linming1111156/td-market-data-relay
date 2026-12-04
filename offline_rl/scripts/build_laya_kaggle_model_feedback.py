@@ -138,7 +138,12 @@ for branch in branches:
  recurrent_depth=config.get('recurrent_depth',1)
  if not isinstance(recurrent_depth,int) or recurrent_depth not in (1,2,3):
   raise ValueError('branch has an unsupported recurrent depth')
- strategy='laya_'+FEEDBACK_ROUND.replace('-','_')+'_'+loss.replace('-','_')+f'_depth_{recurrent_depth}'
+ freeze_encoder=config.get('freeze_encoder')
+ if not isinstance(freeze_encoder,bool):
+  raise ValueError('branch run manifest is missing encoder freeze state')
+ encoder_state='frozen' if freeze_encoder else 'unfrozen'
+ strategy=('laya_'+FEEDBACK_ROUND.replace('-','_')+'_'+loss.replace('-','_')
+           +f'_depth_{recurrent_depth}_encoder_{encoder_state}')
  if strategy in (manifest.get('strategies') or []):
   raise ValueError('feedback strategy already exists in cumulative dataset: '+strategy)
  if config.get('device')!='cuda' or float(run.get('actual_gpu_hours') or 0)<=0:
@@ -231,7 +236,7 @@ for branch in branches:
    raise ValueError('frozen evaluation timestamps are not strictly increasing')
  metrics=run.get('trading_evaluation') or {}
  branch_summaries.append({'loss':loss,'strategy':strategy,'run_json_sha256':run_sha,
-  'recurrent_depth':recurrent_depth,
+  'recurrent_depth':recurrent_depth,'encoder_unfrozen':not freeze_encoder,
   'prediction_sha256':prediction_sha,'evaluation_sha256':evaluation_sha,
   'evaluation_rows':len(evaluation),'actual_gpu_hours':run.get('actual_gpu_hours'),
   'training_metrics':run.get('training_result'),'trading_evaluation':metrics})

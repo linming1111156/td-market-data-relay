@@ -103,7 +103,7 @@ def read_jsonl(path):
 
 audit_errors=Counter()
 experience_rows=read_jsonl(experience/'paper-trade-decisions.jsonl')
-history={}; duplicate_same=0; conflicting_timestamps=set(); matured_valid=0
+history={}; history_groups={}; duplicate_same=0; conflicting_timestamps=set(); matured_valid=0
 for item in experience_rows:
  ts=item.get('decision_time_unix_ms'); source=item.get('source_record')
  if (item.get('record_type')!='paper_trade_decision'
@@ -123,10 +123,38 @@ for item in experience_rows:
  recomputed='long' if forward>cost else 'short' if forward < -cost else 'flat'
  if expected!=recomputed: audit_errors['cumulative_label_recompute_mismatch']+=1
  matured_valid+=1
+ history_groups.setdefault(ts,[]).append(item)
  previous=history.get(ts)
  if previous is None: history[ts]=source
  elif canonical(previous)==canonical(source): duplicate_same+=1
  else: conflicting_timestamps.add(ts)
+
+conflict_field_counts=Counter(); conflict_field_timestamp_counts=Counter()
+top_level_outcome_mismatches=Counter()
+for ts in sorted(conflicting_timestamps):
+ group=history_groups.get(ts,[])
+ per_field={}
+ for item in group:
+  source=item.get('source_record') or {}; source_outcome=source.get('outcome') or {}
+  for field,left,right in (
+   ('decision_time',item.get('decision_time_unix_ms'),source.get('decision_time_unix_ms')),
+   ('label',item.get('source_label'),(source.get('expected') or {}).get('target_position')),
+   ('forward_return_bps',item.get('forward_mark_return_bps'),source_outcome.get('forward_mark_return_bps')),
+   ('round_trip_cost_bps',item.get('round_trip_cost_bps'),source_outcome.get('round_trip_cost_bps'))):
+   if canonical(left)!=canonical(right):
+    top_level_outcome_mismatches[field]+=1
+  for field in ('decision_time_unix_ms','source_label','forward_mark_return_bps',
+                'round_trip_cost_bps','market_features','questions'):
+   if field=='decision_time_unix_ms': value=item.get('decision_time_unix_ms')
+   elif field=='source_label': value=item.get('source_label')
+   elif field in ('forward_mark_return_bps','round_trip_cost_bps'): value=(item.get('source_record',{}).get('outcome') or {}).get(
+    'forward_mark_return_bps' if field=='forward_mark_return_bps' else 'round_trip_cost_bps')
+   elif field=='market_features': value=(item.get('source_record',{}).get('state') or {}).get('market_features')
+   else: value=(item.get('source_record') or {}).get('questions')
+   per_field.setdefault(field,set()).add(canonical(value))
+ for field,values in per_field.items():
+  if len(values)>1:
+   conflict_field_counts[field]+=1; conflict_field_timestamp_counts[field]+=1
 
 def audit_split(name):
  rows=read_jsonl(PREP/'dataset'/f'{name}.jsonl')
@@ -169,14 +197,46 @@ def audit_split(name):
   'last_decision_time_unix_ms':sorted_ts[-1] if sorted_ts else None,
   'labels':dict(labels)}
 
+raw_train=read_jsonl(PREP/'dataset'/'train.jsonl')
+raw_eval=read_jsonl(PREP/'dataset'/'evaluation.jsonl')
+all_cumulative_timestamps={row.get('decision_time_unix_ms') for row in experience_rows
+ if isinstance(row.get('decision_time_unix_ms'),int) and not isinstance(row.get('decision_time_unix_ms'),bool)}
+train_by_time=dict(history)
+fresh_train_added=0
+for row in raw_train:
+ ts=row.get('decision_time_unix_ms')
+ if not isinstance(ts,int) or isinstance(ts,bool) or ts in all_cumulative_timestamps: continue
+ train_by_time.setdefault(ts,row); fresh_train_added+=1
+max_train_ts=max(train_by_time) if train_by_time else None
+minimum_evaluation_minute=((max_train_ts+59_999)//60_000+15) if max_train_ts is not None else None
+fresh_eval_rows=[]; fresh_eval_overlap=0; fresh_eval_embargoed=0
+for row in raw_eval:
+ ts=row.get('decision_time_unix_ms')
+ if not isinstance(ts,int) or isinstance(ts,bool): continue
+ if ts in all_cumulative_timestamps or ts in train_by_time:
+  fresh_eval_overlap+=1; continue
+ if ts//60_000 < minimum_evaluation_minute:
+  fresh_eval_embargoed+=1; continue
+ fresh_eval_rows.append(row)
+fresh_eval_labels=Counter((row.get('expected') or {}).get('target_position') for row in fresh_eval_rows)
+
 audit={'cumulative_rows':len(experience_rows),'cumulative_matured_valid_rows':matured_valid,
  'cumulative_unique_timestamps':len(history),
  'cumulative_identical_duplicate_rows':duplicate_same,
  'cumulative_conflicting_timestamps':len(conflicting_timestamps),
  'cumulative_conflict_rows':sum(1 for item in experience_rows
   if item.get('decision_time_unix_ms') in conflicting_timestamps),
+ 'cumulative_conflict_field_timestamp_counts':dict(conflict_field_counts),
+ 'cumulative_top_level_vs_source_mismatch_fields':dict(top_level_outcome_mismatches),
  'cumulative_quality_counts':dict(audit_errors),
  'train':audit_split('train'),'evaluation':audit_split('evaluation')}
+audit['fresh_evaluation_after_cumulative_exclusion_and_15m_embargo']={
+ 'candidate_rows':len(raw_eval),'fresh_train_timestamps_added':fresh_train_added,
+ 'cumulative_timestamp_exclusions':fresh_eval_overlap,
+ 'embargo_exclusions':fresh_eval_embargoed,'usable_rows':len(fresh_eval_rows),
+ 'label_counts':dict(fresh_eval_labels),
+ 'minimum_evaluation_minute_utc':minimum_evaluation_minute,
+ 'last_training_timestamp_unix_ms':max_train_ts}
 train_last=audit['train']['last_decision_time_unix_ms']; eval_first=audit['evaluation']['first_decision_time_unix_ms']
 audit['evaluation_minus_train_gap_ms']=(eval_first-train_last) if isinstance(eval_first,int) and isinstance(train_last,int) else None
 audit['minimum_horizon_gap_ms']=15*60_000
