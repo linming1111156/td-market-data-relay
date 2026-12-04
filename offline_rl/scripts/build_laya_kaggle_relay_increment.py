@@ -69,7 +69,9 @@ try:
     source_root=metadata_path.parent; break
  if source_root is None: raise FileNotFoundError('prior Kaggle increment dataset is not mounted')
  phase='prepare-working-output'
- if OUT.exists(): raise FileExistsError('Kaggle working output path already exists')
+ # Kaggle can retain /kaggle/working when a cell or Draft Session is retried.
+ # Rebuild only the generated cumulative copy from the mounted dataset.
+ if OUT.exists(): shutil.rmtree(OUT)
  phase='copy-prior-dataset'
  shutil.copytree(source_root,OUT)
 
@@ -96,7 +98,6 @@ try:
    continue
   if item['id'] in ids: bad.append({'capture_id':item['id'],'record_validity':'invalid','validity_reasons':['duplicate_capture_id']}); continue
   ids.add(item['id']); total_bytes+=item['size_bytes']
- if total_bytes>4*1024**3: raise RuntimeError('increment exceeds 4 GiB Kaggle working budget')
  if bad: raise ValueError('Relay index contained invalid or duplicate entries; no new dataset version published')
 
  old_ids=set()
@@ -116,7 +117,7 @@ try:
   raise NoNewCaptures()
 
  phase='prepare-sync-runtime'
- sync_dir=WORK/'relay-sync-runtime'; sync_dir.mkdir()
+ sync_dir=WORK/'relay-sync-runtime'; sync_dir.mkdir(exist_ok=True)
  (sync_dir/'sync.py').write_text(SYNC_SOURCE)
  (sync_dir/'collector.py').write_text('SUPPORTED_STREAMS=frozenset('+repr(SUPPORTED_STREAMS)+')\n')
  try:
