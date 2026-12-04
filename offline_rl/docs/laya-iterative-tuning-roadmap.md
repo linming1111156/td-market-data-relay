@@ -11,7 +11,7 @@
 - GPU session 的准备缓存未命中；GPU session 在 Kaggle `/kaggle/working` 自行编译并准备数据。本轮没有复用到 CPU 准备缓存，不把它记为缓存命中。
 - **阶段 3：成熟结果回写完成。**GPU notebook feedback cell 使用成熟真实 outcome 将本轮 70 条逐样本结果加入累计体验数据集 version 67（Ready）：累计 1,865 条决策，其中有效 1,850、无效 15；本轮模型评估 ID 为 `gpu-recursive-round-v64`。固定累计清单 ID 仍是 `v105-relay-v49-15m-edge0-utcday-v1`。原 GPU notebook 已 Quick Save 为 version 34，没有重跑训练；网页 Draft Session 显示 GPU 利用率 0% 后已执行 Stop session，MCP 的 session cancel 返回 403，但网页确认 session 正在停止。
 - 官方 Kaggle CLI 在 GPU session 停止后查询为已用 1.59h、剩余 28.41/30h，额度页报告刷新时间 2026-12-05 00:00 UTC。第二个分支训练前的额度记录为已用 1.24h；分支实际 GPU 小时合计 0.117279。后续启动前重新查 CLI 额度和原 GPU notebook/session，不据旧值推断当前余量。
-- 下一步：只从累计体验 version 67 和之后的新鲜 Relay 窗口准备下一轮；先在训练/校准切分内确定可解释的拒绝交易或预期收益门槛，再用冻结新留出评估。若没有新鲜窗口，先等待新 Relay 数据。沿用原 GPU notebook，结果持续留在 Kaggle。
+- 下一步：Kaggle MCP 于 2026-12-05 确认 Relay increment 最新仍为 version 70（最后更新 2026-12-03），暂时没有晚于本轮留出的新鲜窗口，因此不启动下一轮，也不复用已评估留出。新数据到达后，只从累计体验 version 67 和新 Relay 窗口准备下一轮；先在训练/校准切分内确定可解释的拒绝交易或预期收益门槛，再用冻结新留出评估。沿用原 GPU notebook，结果持续留在 Kaggle。
 - `gpu-recursive-round-v62` 已在固定 GPU notebook `minglinl99/laya-gpu-finetune` version 31 完成，日志确认 CUDA、2 张 Tesla T4 和 3 个分支。准备集 1,596 行，训练器实际使用 1,437 条；冻结留出 355 行。Relay 准备缓存命中，加入 270 条新训练行；重复或冲突行按日志跳过。
 - 分支结果：RLCD depth 1 用 0.057072 GPU 小时，accuracy 0.107、macro-F1 0.0645、费用后 net PnL -10,744.823 bps；soft-ce depth 1 用 0.059032 小时，指标相同；soft-ce depth 2 用 0.107687 小时，accuracy 0.1887、macro-F1 0.1465、费用后 net PnL -9,474.842 bps。depth 1 两支在 355 条留出上都预测为 short；depth 2 指标相对较好，但三个分支费用后 PnL 都为负，不能判为交易效果改善。
 - 三支合计实际训练 GPU 时间 0.223791 小时。官方额度训练前已用 0.73 小时，完成后已用 1.02 小时、剩余 28.98/30 小时；刷新时间为 2026-12-05 00:00 UTC。
