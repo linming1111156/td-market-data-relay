@@ -12,7 +12,7 @@ FEEDBACK_KERNEL="minglinl99/laya-model-feedback-gpu-recursive-round-v57"
 EXPERIENCE_DATASET="minglinl99/laya-market-paper-trade-experience"
 RELAY_DATASET="minglinl99/td-market-vps-captures-increment-20261120"
 SOURCE_DATASET_ROUND="v105-relay-v49-15m-edge0-utcday-v1"
-BRANCH_PLAN_HOURS="3"
+BRANCH_PLAN_HOURS="1.5"
 
 kaggle() {
   uvx --from kaggle --with six kaggle "$@"
@@ -25,8 +25,7 @@ Usage:
   laya-kaggle-iteration.sh logs [GPU|RELAY|CPU|FEEDBACK]
   laya-kaggle-iteration.sh relay
   laya-kaggle-iteration.sh prepare
-  laya-kaggle-iteration.sh train PREVIOUS_FEEDBACK_ROUND RESERVED_GPU_HOURS --web-confirmed
-  laya-kaggle-iteration.sh train PREVIOUS_FEEDBACK_ROUND RESERVED_GPU_HOURS --web-confirmed --recurrent-depth-ablation
+  laya-kaggle-iteration.sh train PREVIOUS_FEEDBACK_ROUND RESERVED_GPU_HOURS --web-confirmed [--recurrent-depth-ablation|--encoder-unfreeze-ablation]
   laya-kaggle-iteration.sh feedback NEW_FEEDBACK_ROUND --evaluation-confirmed
   laya-kaggle-iteration.sh cycle-help
 
@@ -142,8 +141,8 @@ push_cpu_prepare() {
 
 push_gpu_train() {
   local previous_round="${1:-}" reserved="${2:-}" web_confirmed="${3:-}" ablation="${4:-}"
-  if [[ -z "$previous_round" || -z "$reserved" || "$web_confirmed" != "--web-confirmed" || ( -n "$ablation" && "$ablation" != "--recurrent-depth-ablation" ) ]]; then
-    printf 'Usage: train PREVIOUS_FEEDBACK_ROUND RESERVED_GPU_HOURS --web-confirmed [--recurrent-depth-ablation]\n' >&2
+  if [[ -z "$previous_round" || -z "$reserved" || "$web_confirmed" != "--web-confirmed" || ( -n "$ablation" && "$ablation" != "--recurrent-depth-ablation" && "$ablation" != "--encoder-unfreeze-ablation" ) ]]; then
+    printf 'Usage: train PREVIOUS_FEEDBACK_ROUND RESERVED_GPU_HOURS --web-confirmed [--recurrent-depth-ablation|--encoder-unfreeze-ablation]\n' >&2
     printf 'Check the existing notebook session and Active Events in EgoLite first.\n' >&2
     return 2
   fi
@@ -177,6 +176,7 @@ push_gpu_train() {
     --plan-hours "$BRANCH_PLAN_HOURS"
   )
   [[ "$ablation" == "--recurrent-depth-ablation" ]] && build_args+=(--recurrent-depth-ablation)
+  [[ "$ablation" == "--encoder-unfreeze-ablation" ]] && build_args+=(--encoder-unfreeze-ablation)
   python3 "$REPO_ROOT/offline_rl/scripts/build_laya_kaggle_recursive_iteration.py" "${build_args[@]}"
   kaggle kernels push -p "$OUTPUT_DIR/laya-gpu-finetune"
   printf '\nSubmitted the existing GPU project. Run `status`/`logs GPU` to monitor it.\n'

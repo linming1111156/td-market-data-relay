@@ -7,7 +7,13 @@ import base64
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
+
+from build_laya_kaggle_model_feedback import (
+    SOURCE_DATASET_ROUND as FEEDBACK_SOURCE_DATASET_ROUND,
+    notebook_source as feedback_notebook_source,
+)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -393,9 +399,19 @@ def main() -> int:
                         help="add a soft-ce depth-2 branch beside the depth-1 controls")
     parser.add_argument("--encoder-unfreeze-ablation", action="store_true",
                         help="compare two soft-ce depth-1 branches differing only by encoder unfreezing")
+    parser.add_argument("--next-feedback-round",
+                        help="round ID to publish after this run (defaults to incrementing the prior GPU round)")
     args = parser.parse_args()
     if args.encoder_unfreeze_ablation and args.recurrent_depth_ablation:
         parser.error("choose one controlled ablation at a time")
+    next_feedback_round = args.next_feedback_round
+    if not next_feedback_round:
+        match = re.fullmatch(r"(.+?)(\d+)", args.expected_feedback_round)
+        if match is None:
+            parser.error("--next-feedback-round is required when the prior round ID has no numeric suffix")
+        next_feedback_round = f"{match.group(1)}{int(match.group(2)) + 1}"
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", next_feedback_round):
+        parser.error("invalid --next-feedback-round ID")
     if not math.isfinite(args.quota_used_hours) or not 0 <= args.quota_used_hours <= 30:
         parser.error("quota used hours must be within 0..30")
     if not math.isfinite(args.reserved_gpu_hours) or args.reserved_gpu_hours < 0:
@@ -435,7 +451,7 @@ def main() -> int:
              f"branches.append(train_branch('{loss}',{recurrent_depth},{unfreeze_encoder}))\n"}])
     notebook = {"cells": [
         {"cell_type":"markdown","id":"recursive-gpu-notes","metadata":{},
-         "source":"在原有 GPU notebook 内分段执行：环境/GPU、缓存数据准备、RLCD、soft-ce、汇总。两支任务各自输出开始与结束事件；每支完成后即可查看 GPU 时长和评估指标。标签只取成熟真实 outcome，评估使用未参与训练的后续时间窗口。\n"},
+         "source":"沿用原 GPU notebook 分段执行：环境/GPU、数据准备、单因素 GPU 分支、汇总、成熟结果回写。训练分支与反馈各自独立成 cell；先完成本轮冻结评估，再运行反馈 cell。标签只取成熟真实 outcome，预测不作为标签。\n"},
         {"cell_type":"markdown","id":"gpu-environment-heading","metadata":{},
          "source":"## 1. 环境与 GPU 检查\n"},
         {"cell_type":"code","id":"prepare-gpu-environment","execution_count":None,
@@ -451,6 +467,14 @@ def main() -> int:
          "metadata":{},"outputs":[],"source":summary}],
         "metadata":{"kernelspec":{"display_name":"Python 3","language":"python","name":"python3"}},
         "nbformat":4,"nbformat_minor":5}
+    notebook["cells"].extend([
+        {"cell_type":"markdown","id":"publish-feedback-heading","metadata":{},
+         "source":"## 6. 将成熟结果回写累计数据集\n\n仅在本轮 GPU 分支和冻结评估完成后运行；使用真实成熟 outcome，不把预测当标签。\n"},
+        {"cell_type":"code","id":"publish-mature-outcomes-feedback","execution_count":None,
+         "metadata":{},"outputs":[],"source":feedback_notebook_source(
+             args.dataset_ref, f"minglinl99/{slug}", FEEDBACK_SOURCE_DATASET_ROUND,
+             next_feedback_round)},
+    ])
     target=args.output_dir/slug; target.mkdir(parents=True,exist_ok=True)
     (target/f"{slug}.ipynb").write_text(json.dumps(notebook,ensure_ascii=False,separators=(",",":"))+"\n")
     metadata={"id":f"minglinl99/{slug}","title":slug.replace("-"," ").title(),

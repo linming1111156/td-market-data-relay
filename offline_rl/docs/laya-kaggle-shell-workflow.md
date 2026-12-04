@@ -2,7 +2,7 @@
 
 ## 每轮代码是否相同
 
-每轮的执行骨架相同：同步 Relay → 准备切分 → 在固定 GPU notebook 运行 RLCD 和 soft-ce → 冻结评估 → 将成熟真实 outcome 和逐样本预测追加到累计数据集。真正会变的是累计数据集版本、新 Relay capture、水位、上一轮 feedback ID、额度和评估结果。
+每轮的执行骨架相同：同步 Relay → 准备切分 → 在固定 GPU notebook 运行受控 GPU 对照 → 冻结评估 → 将成熟真实 outcome 和逐样本预测追加到累计数据集。真正会变的是累计数据集版本、新 Relay capture、水位、上一轮 feedback ID、额度和评估结果。
 
 Python builders 已经负责把当前仓库代码和这些参数生成 Kaggle notebook。递归训练一直更新同一个 `minglinl99/laya-gpu-finetune`；Relay 同步、CPU 数据准备和反馈也各自复用固定 Kaggle 项目。这里新增的 shell 脚本只是把重复的生成、配额读取、前置状态检查和 `kernels push` 包起来；它不在本机训练，也不下载数据。
 
@@ -37,13 +37,13 @@ $SCRIPT logs FEEDBACK
 # 逐阶段更新固定 Kaggle 项目
 $SCRIPT relay
 $SCRIPT prepare
-$SCRIPT train gpu-recursive-round-v61 0 --web-confirmed --recurrent-depth-ablation
-$SCRIPT feedback gpu-recursive-round-v62 --evaluation-confirmed
+$SCRIPT train gpu-recursive-round-v64 0 --web-confirmed --encoder-unfreeze-ablation
+$SCRIPT feedback gpu-recursive-round-v65 --evaluation-confirmed
 ```
 
 `train` 的第一个参数是**当前累计数据集最后一次已发布的 feedback round ID**，不是这次新训练的 ID。第二个参数是从 EgoLite Active Events 查到的其他 GPU 占用小时；若没有其他 GPU 任务，填 `0`。`--web-confirmed` 表示你已经在 EgoLite 打开原 GPU notebook，并查看 Draft Session 和 Active Events。脚本还会读取官方最新 quota，并把计划分支各自 3 小时一起计入额度。
 
-默认两支是 RLCD depth 1 与 soft-ce depth 1。可在末尾加 `--recurrent-depth-ablation`，在相同训练/留出切分上再加一支 soft-ce depth 2；该对照总计按三支各 3 小时预留。depth 2 的每个 ModernBERT block 使用同一组权重连续计算两次，参数量不增加，编码器计算量约翻倍。该实验是待验证假设，不能预先认为交易准确率会提高。`run.json` 和轮次 summary 会记录 `recurrent_depth`，分支名分别包含 `depth-1` 或 `depth-2`。
+默认两支是 RLCD depth 1 与 soft-ce depth 1。可加 `--encoder-unfreeze-ablation`，改为相同 soft-ce depth 1 下 encoder 冻结/解冻配对；也可加 `--recurrent-depth-ablation`，再加入 soft-ce depth 2。两分支按每支 1.5 小时计划共预留 3 小时，三分支共预留 4.5 小时。所有对照在同一训练和留出切分上运行，结果必须看费用后 PnL，不能预先假定分类指标代表策略变好。
 
 `feedback` 的参数是**本次新训练要发布的 feedback round ID**，应使用未用过的序号。示例中，训练以 v61 为输入，冻结评估完成后把结果记为 v62；下一轮训练再传 v62。发布 feedback 前，`--evaluation-confirmed` 要求先在 GPU 日志确认实际 CUDA、所有计划分支完成、冻结评估已经落盘。若包含不同循环深度，feedback 会为每个 loss/depth 组合建立独立策略名，避免 depth 2 覆盖 depth 1 的结果。
 
@@ -71,9 +71,9 @@ $SCRIPT feedback gpu-recursive-round-v62 --evaluation-confirmed
 
 1. `$SCRIPT relay`，等待 Relay kernel 完成；用 `$SCRIPT logs RELAY` 看是否有新 capture 和新数据集版本。
 2. `$SCRIPT prepare`，等待 CPU 数据准备完成；用 `$SCRIPT logs CPU` 看候选评估行。无新鲜时间窗时，不重复使用旧 held-out。
-3. 打开 EgoLite 的固定 GPU notebook，检查 Draft Session/Active Events，并确认没有其他 GPU 预留。调用 `$SCRIPT train PREVIOUS_FEEDBACK_ROUND OTHER_GPU_HOURS --web-confirmed`。
-4. 若 Queued，回网页检查该事件；重复调用 `status`/`logs GPU` 观察同一版本。直到完成后，从日志确认实际 CUDA、RLCD 和 soft-ce 都结束、冻结指标和留出标签已固定。
-5. 调用 `$SCRIPT feedback NEW_FEEDBACK_ROUND --evaluation-confirmed`，等待 feedback kernel 完成；用 `$SCRIPT logs FEEDBACK` 和 Kaggle Dataset → Versions 确认新版本及累计行数。
+3. 打开 EgoLite 的固定 GPU notebook，检查 Draft Session/Active Events，并确认没有其他 GPU 预留。调用 `$SCRIPT train PREVIOUS_FEEDBACK_ROUND OTHER_GPU_HOURS --web-confirmed [--encoder-unfreeze-ablation|--recurrent-depth-ablation]`。生成器会保留独立的数据准备、每个 GPU 分支、汇总和反馈 cells。
+4. 若 Queued，回网页检查该事件；重复调用 `status`/`logs GPU` 观察同一版本。直到完成后，从日志确认实际 CUDA、计划分支完成、冻结指标和留出标签已固定。
+5. 在原 GPU notebook 的反馈 cell 中运行 `$SCRIPT train` 生成的成熟结果回写 cell；确认日志中的 `published_version`、新数据集版本及累计行数。反馈 cell 只读取同一 Kaggle session 的训练产物，避免跨 kernel 找不到 summary。
 6. 只有新留出窗口已经成熟、且不会泄漏回上一轮评估时，才用刚发布的 `NEW_FEEDBACK_ROUND` 开始下一次 `train`。
 
 不要对同一个 Queued/Running 版本重复 push，不要用 CPU 做模型微调。只有官方 GPU quota 耗尽或 Kaggle 有明确的 CUDA 分配失败证据，才重新决定剩余 GPU 任务的处理方式；本脚本不会自动回退。

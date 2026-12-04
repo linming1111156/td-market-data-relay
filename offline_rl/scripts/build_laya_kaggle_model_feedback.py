@@ -79,7 +79,7 @@ for name in ('paper-trade-decisions.jsonl','quality-events.jsonl'):
   raise ValueError('cumulative experience source hash mismatch: '+name)
 
 summaries=[]
-for path in INPUT.rglob(SUMMARY_NAME):
+for path in sorted(set(WORK.rglob(SUMMARY_NAME)) | set(INPUT.rglob(SUMMARY_NAME))):
  try: value=json.loads(path.read_text(encoding='utf-8'))
  except (OSError,ValueError): continue
  summaries.append((path,value))
@@ -98,7 +98,7 @@ if not isinstance(branches,list) or not branches:
 
 def find_hashed_file(name,digest):
  matches=[]
- for path in INPUT.rglob(name):
+ for path in sorted(set(WORK.rglob(name)) | set(INPUT.rglob(name))):
   if not path.is_file(): continue
   try:
    if sha256(path)==digest: matches.append(path)
@@ -249,7 +249,11 @@ decisions.sort(key=lambda row:row['decision_time_unix_ms'])
 if len({row['sample_id'] for row in decisions})!=len(decisions):
  raise ValueError('appended model rows create duplicate sample IDs')
 
-OUT.mkdir(parents=True,exist_ok=False)
+# Kaggle interactive sessions retain /kaggle/working across cell retries. Remove
+# only this generated packaging directory so a retry after a partial publish
+# does not stop at FileExistsError; source inputs and training artifacts remain.
+if OUT.exists(): shutil.rmtree(OUT)
+OUT.mkdir(parents=True,exist_ok=True)
 shutil.copy2(experience/'quality-events.jsonl',OUT/'quality-events.jsonl')
 with (OUT/'paper-trade-decisions.jsonl').open('wb') as stream:
  for row in decisions: stream.write((canonical(row)+'\n').encode('utf-8'))

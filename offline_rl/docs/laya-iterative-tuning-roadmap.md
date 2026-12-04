@@ -4,14 +4,13 @@
 
 ## 最新状态（截至 2026-12-05）
 
-- **阶段 1：数据审计完成。**Kaggle CPU 数据准备 notebook version 21 审计 Relay increment version 70：1,615 条训练候选、406 条评估候选。排除累计体验 version 66 的时间戳和训练时间戳并使用 15 分钟 embargo 后，新增 271 个训练时间戳、70 条新鲜留出（flat/long/short 为 30/9/31），embargo 排除 0 条；留出标签可由 forward return 与成本规则重算，时间间隔 30 分钟，和累计集无重叠。CPU 仅用于数据准备，不做 CPU 微调。
-- 累计体验 version 66 原有 1,780 条成熟有效记录、1,681 个时间戳；99 个冲突时间戳共 213 行。冲突组内 decision time、target label、forward return、round-trip cost、market_features 和 questions 均一致。version 21 曾把 source_record 中没有顶层副本的字段算作不匹配；比较逻辑已修正并在 CPU notebook version 22 Quick Save，未重跑数据准备。
-- **阶段 2：冻结留出基线与受控 GPU 对照完成。**在原 GPU notebook `minglinl99/laya-gpu-finetune` 上使用同一 70 行留出、1,952 条训练行、seed 和 soft-ce depth 1 配置；确认 CUDA 和 2 张 Tesla T4。always-flat 为 0 笔交易、净 PnL 0；未微调 Laya 70 行全预测 short，净 PnL -771.375 bps。
-- 冻结 encoder 分支实际训练 0.034939 GPU 小时：accuracy 0.4429、macro-F1 0.2046、净 PnL -771.375 bps，仍全预测 short。解冻 encoder 分支训练 0.082340 小时：accuracy 0.4286、macro-F1 0.2000、净 PnL 0，预测全为 flat；Brier 0.8650、ECE 0.3708，校准较差。两支合计实际训练 0.117279 GPU 小时；不优于 always-flat 的净收益，也未证明模型改善。70 条样本只作探索性证据。
-- GPU session 的准备缓存未命中；GPU session 在 Kaggle `/kaggle/working` 自行编译并准备数据。本轮没有复用到 CPU 准备缓存，不把它记为缓存命中。
-- **阶段 3：成熟结果回写完成。**GPU notebook feedback cell 使用成熟真实 outcome 将本轮 70 条逐样本结果加入累计体验数据集 version 67（Ready）：累计 1,865 条决策，其中有效 1,850、无效 15；本轮模型评估 ID 为 `gpu-recursive-round-v64`。固定累计清单 ID 仍是 `v105-relay-v49-15m-edge0-utcday-v1`。原 GPU notebook 已 Quick Save 为 version 34，没有重跑训练；网页 Draft Session 显示 GPU 利用率 0% 后已执行 Stop session，MCP 的 session cancel 返回 403，但网页确认 session 正在停止。
-- 官方 Kaggle CLI 在 GPU session 停止后查询为已用 1.59h、剩余 28.41/30h，额度页报告刷新时间 2026-12-05 00:00 UTC。第二个分支训练前的额度记录为已用 1.24h；分支实际 GPU 小时合计 0.117279。后续启动前重新查 CLI 额度和原 GPU notebook/session，不据旧值推断当前余量。
-- 下一步：Kaggle MCP 于 2026-12-05 确认 Relay increment 最新仍为 version 70（最后更新 2026-12-03），暂时没有晚于本轮留出的新鲜窗口，因此不启动下一轮，也不复用已评估留出。新数据到达后，只从累计体验 version 67 和新 Relay 窗口准备下一轮；先在训练/校准切分内确定可解释的拒绝交易或预期收益门槛，再用冻结新留出评估。沿用原 GPU notebook，结果持续留在 Kaggle。
+- **阶段 1：数据审计完成。**Kaggle Relay version 71 已发布，CPU 数据准备 notebook version 23 处理 2,775 个归档并保留 242 条 remote loss records。累计体验输入为 version 67；本轮准备出 2,022 条训练行、68 条新鲜留出（flat/long/short 为 19/20/29），新增 271 个训练时间戳。标签重算不匹配、缺失市场特征和切分内重复时间戳均为 0；CPU 仅用于数据准备，不做 CPU 微调。
+- **阶段 2：冻结留出基线与受控 GPU 对照完成。**原 GPU notebook `minglinl99/laya-gpu-finetune` version 35 的 Draft Session 确认 T4×2，运行时确认 CUDA。always-flat 为 0 笔交易、净 PnL 0；未微调 Laya 68 行全预测 short，净 PnL -1,503.864 bps。
+- 冻结 encoder 分支实际训练 0.037805 GPU 小时：accuracy 0.4265、macro-F1 0.1993、净 PnL -1,503.864 bps，仍全预测 short。解冻 encoder 分支训练 0.090759 小时：accuracy 0.2794、macro-F1 0.1456、净 PnL 0，预测全为 flat；Brier 从 0.6474 升至 0.9694、ECE 从 0.0598 升至 0.4563。两支合计实际训练 0.128564 GPU 小时；均未超过 always-flat 的净收益，解冻也恶化校准。68 条样本仅作探索性证据。
+- GPU 数据准备缓存未命中；本轮在 GPU session 中自行准备数据，不记作缓存命中。
+- **阶段 3：成熟结果回写完成。**feedback cell 将 68 条成熟真实 outcome 加入累计体验数据集 v69（Ready）：累计 1,933 条决策，其中有效 1,918、无效 15；模型评估 ID 为 `gpu-recursive-round-v65`，固定累计清单 ID 为 `v105-relay-v49-15m-edge0-utcday-v1`。Kaggle 另出现一个相同轮次 v68（Ready）；两版记录相同轮次，累计行数没有重复增加。Feedback 单元因对同一 Draft Session 的再次运行曾遇到 `FileExistsError`，本地生成器已改为重试前清理其专用打包目录。原 GPU session 网页仍显示 Running、GPU 利用率 0%；应停止空闲 session 后再启动新一轮。
+- 最新官方 Kaggle CLI 额度查询为 GPU 已用 2.04h、剩余 27.96/30h，刷新时间 2026-12-05 00:00 UTC。两支本轮实际训练合计 0.128564 GPU 小时；之后启动新轮前重新查额度和原 GPU notebook/session。
+- 下一步：基于累计体验 v69 与 Relay v71 检查是否存在比本轮留出时间更晚的新鲜窗口；只有有新窗口时才开始下一轮。继续沿用原 GPU notebook，先审查数据与切分，再执行单因素 GPU 对照；不复用已评估留出、不做 CPU 微调。
 - `gpu-recursive-round-v62` 已在固定 GPU notebook `minglinl99/laya-gpu-finetune` version 31 完成，日志确认 CUDA、2 张 Tesla T4 和 3 个分支。准备集 1,596 行，训练器实际使用 1,437 条；冻结留出 355 行。Relay 准备缓存命中，加入 270 条新训练行；重复或冲突行按日志跳过。
 - 分支结果：RLCD depth 1 用 0.057072 GPU 小时，accuracy 0.107、macro-F1 0.0645、费用后 net PnL -10,744.823 bps；soft-ce depth 1 用 0.059032 小时，指标相同；soft-ce depth 2 用 0.107687 小时，accuracy 0.1887、macro-F1 0.1465、费用后 net PnL -9,474.842 bps。depth 1 两支在 355 条留出上都预测为 short；depth 2 指标相对较好，但三个分支费用后 PnL 都为负，不能判为交易效果改善。
 - 三支合计实际训练 GPU 时间 0.223791 小时。官方额度训练前已用 0.73 小时，完成后已用 1.02 小时、剩余 28.98/30 小时；刷新时间为 2026-12-05 00:00 UTC。
@@ -26,7 +25,7 @@
 2. **冻结留出基线（完成）。**70 条新鲜留出中 always-flat 净 PnL 为 0；未微调 Laya 全预测 short，净 PnL -771.375 bps。该窗口只作探索性评估，不在留出集调阈值。
 3. **GPU 单因素对照（完成）。**原 GPU notebook 同切分对比 soft-ce depth 1 的 encoder 冻结与解冻；已记录 CUDA 设备、分支 GPU 小时和费用后指标。两支均未超过 always-flat，暂缓 recurrent depth 2。
 4. **下一轮拒绝交易规则。**只在训练/校准切分内确定置信度或预期收益门槛；留出集只做一次冻结评估。负 PnL 模型不升级为策略；成熟真实结果仍可追加至累计数据学习错误。
-5. **继续条件。**从累计体验 version 67 出发，使用之后新 Relay 时间窗构建新鲜评估。标签和时间切分审计通过后才在原 GPU notebook 运行受控 GPU 微调；如果没有新鲜窗口则等待数据。每个阶段汇报数据计数、实际 GPU 小时、结果和下一步；不做 CPU 模型微调。
+5. **继续条件。**从累计体验 version 69 出发，使用之后新 Relay 时间窗构建新鲜评估。标签和时间切分审计通过后才在原 GPU notebook 运行受控 GPU 微调；如果没有新鲜窗口则等待数据。每个阶段汇报数据计数、实际 GPU 小时、结果和下一步；不做 CPU 模型微调。
 
 ## 循环深度实验（已完成首次 GPU 对照）
 
