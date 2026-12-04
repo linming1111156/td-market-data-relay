@@ -10,6 +10,16 @@
 - feedback round `gpu-recursive-round-v63` 已由既有 feedback kernel version 24 发布到累计体验数据 version 66（Ready）：新增 355 条已验证逐样本结果，累计 1,795 条决策（1,780 有效、15 无效）。固定清单 round ID 仍为 `v105-relay-v49-15m-edge0-utcday-v1`；最近一次模型 feedback ID 为 v63。
 - Relay 增量数据 version 69（Ready，2026-12-03 发布）。固定 Relay 同步 notebook version 21 正在运行；完成后检查是否有晚于本轮 355 条留出的新鲜时间段，再更新 CPU 数据准备。下一轮 GPU 微调必须使用累计体验 version 66 和新的无重叠留出，不复用 v62 的评估行。
 
+## 恢复计划
+
+当前首要问题是 depth 1 两支在留出集全部预测 `short`，而留出标签 79.7% 是 `flat`；GPU 训练确实完成，时间切分日志没有报告留出重叠。时间戳冲突很多但还不能据此断定标签脏，先按下面顺序定位，再决定模型改动。
+
+1. **在 Kaggle 做字段级数据审计。**复用既有 CPU 数据准备项目和 Kaggle 输入，不把行数据下载到本机。核对 99 个累计冲突时间戳、935 条 Relay 同时间戳差异记录：比较 `target_position`、forward return、交易成本、decision time 和 `market_features`；另外重算标签规则并核对 15 分钟到期时间。字段一致的记录作为重复项计数；标签或目标收益不同的记录标为冲突并跳过，保留每类数量。整批不中止。
+2. **在一份全新留出窗口上加基线。**输出真实标签和每支预测类别计数，比较 always-flat、未微调模型和微调模型；同时报告 per-class recall、macro-F1、Brier/ECE、交易数、成本和费用后 PnL。v62 的 355 条留出只用于本轮诊断，不再用于挑下一轮参数。
+3. **恢复 GPU 对照时一次只改变一个因素。**等 Relay version 21 完成并确认存在新时间窗，再用累计体验 version 66 更新 CPU 准备数据。若审计通过，在同一切分、同一 seed 下先比较当前冻结 encoder 控制组与解冻 encoder 组，其他训练参数保持一致；暂缓 recurrent depth 2。所有模型训练继续使用原 `minglinl99/laya-gpu-finetune`，按 cells 分支运行并以 CUDA 日志确认设备。
+4. **把不交易作为默认动作。**当前 flat 标签对应绝对 forward move 未超过 30 bps round-trip 成本，depth 1 却每行交易。下一轮只在训练/校准切分内确定置信度或预期收益门槛；留出集只做一次冻结评估。负 PnL 的模型记录为未通过，不升级为当前策略；成熟真实结果仍可追加到累计数据用于学习错误。
+5. **继续条件。**先确认标签能由 forward return 和固定阈值重算一致、训练/评估时间无重叠；坏行按字段跳过并计数。若无新鲜评估窗口，等待 Relay 新数据，不复用已反馈的 v62 留出，也不改用 CPU 微调。每个阶段汇报数据计数、分支状态、实际 GPU 小时、评估指标和下一步；大阶段完成后更新本文档并提交推送。
+
 ## 循环深度实验（已完成首次 GPU 对照）
 
 Laya 使用 28 层 ModernBERT encoder。训练入口由 `laya.train.finetune()` 内部创建模型，因此普通训练参数无法直接改变 encoder 深度。当前代码新增可选 `--recurrent-depth 2`：保留原来的 28 个参数块，并让每个块在一次前向计算中连续执行两次，共享同一组权重；它不增加参数量，但大约增加一倍 encoder 计算。默认值仍为 1，旧训练路径不变。
