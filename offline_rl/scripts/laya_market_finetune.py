@@ -225,6 +225,7 @@ def evaluate_checkpoint_trading(checkpoint: Path, evaluation_path: Path,
         timestamps.append(timestamp)
         predictions.append({
             "decision_time_unix_ms": timestamp,
+            "evaluation_role": row.get("evaluation_role", "unspecified"),
             "actual": truth,
             "predicted": action,
             "probabilities": detail.probabilities.get("target_position", {}),
@@ -236,12 +237,13 @@ def evaluate_checkpoint_trading(checkpoint: Path, evaluation_path: Path,
 
     classes = ("short", "flat", "long")
 
-    def summarize(start: int, end: int) -> dict[str, Any]:
+    def summarize(indices: Any) -> dict[str, Any]:
+        indices = list(indices)
         matrix = {truth: {guess: 0 for guess in classes} for truth in classes}
         pnl: list[float] = []
         gross = cost_total = 0.0
         trades = 0
-        for index in range(start, end):
+        for index in indices:
             row, action, truth = rows[index], actions[index], truths[index]
             matrix[truth][action] += 1
             outcome = row.get("outcome")
@@ -258,7 +260,7 @@ def evaluate_checkpoint_trading(checkpoint: Path, evaluation_path: Path,
             cost_total += trade_cost
             pnl.append(trade_gross - trade_cost)
             trades += int(position != 0)
-        n = end - start
+        n = len(indices)
         recalls = []
         f1s = []
         for label in classes:
@@ -276,7 +278,7 @@ def evaluate_checkpoint_trading(checkpoint: Path, evaluation_path: Path,
             max_drawdown = max(max_drawdown, peak - equity)
         return {
             "decisions": n,
-            "accuracy": sum(truths[i] == actions[i] for i in range(start, end)) / n,
+            "accuracy": sum(truths[i] == actions[i] for i in indices) / n,
             "balanced_accuracy": sum(recalls) / len(classes),
             "macro_f1": sum(f1s) / len(classes),
             "confusion_actual_by_predicted": matrix,
@@ -301,10 +303,18 @@ def evaluate_checkpoint_trading(checkpoint: Path, evaluation_path: Path,
         "device": device,
         "evaluation_rows": len(rows),
         "method": "one independent one-lot decision per 15-minute row; round-trip fees and slippage charged for each non-flat action",
-        "overall": summarize(0, len(rows)),
+        "overall": summarize(range(len(rows))),
+        "by_evaluation_role": {
+            role: summarize(indices)
+            for role, indices in sorted({
+                role: [index for index, row in enumerate(rows)
+                       if row.get("evaluation_role", "unspecified") == role]
+                for role in {row.get("evaluation_role", "unspecified") for row in rows}
+            }.items())
+        },
         "time_segments": [
             {"start_time_unix_ms": timestamps[start], "end_time_unix_ms": timestamps[end - 1],
-             "metrics": summarize(start, end)}
+             "metrics": summarize(range(start, end))}
             for start, end in ranges
         ],
     }

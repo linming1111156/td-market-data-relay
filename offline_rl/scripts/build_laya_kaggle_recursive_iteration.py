@@ -193,9 +193,10 @@ if not historical: raise ValueError('cumulative dataset has no verified matured 
 historical_ordered=[historical[ts] for ts in sorted(historical)]
 historical_cut=max(1,int(len(historical_ordered)*0.8))
 historical_training=historical_ordered[:historical_cut]
-historical_evaluation=historical_ordered[historical_cut:]
+historical_evaluation=[{**row,'evaluation_role':'historical_retrospective'}
+ for row in historical_ordered[historical_cut:]]
 if not historical_evaluation:
- historical_evaluation=historical_ordered[-1:]
+ historical_evaluation=[{**historical_ordered[-1],'evaluation_role':'historical_retrospective'}]
 historical_eval_start=historical_evaluation[0]['decision_time_unix_ms']
 historical_eval_end=historical_evaluation[-1]['decision_time_unix_ms']
 historical_training_by_time={row['decision_time_unix_ms']:row for row in historical_training
@@ -364,7 +365,7 @@ for row in fresh_eval:
   embargoed_eval+=1; continue
  if ts//60_000 < minimum_evaluation_minute:
   embargoed_eval+=1; continue
- eval_rows.append(row)
+ eval_rows.append({**row,'evaluation_role':'fresh_future'})
 eval_rows.sort(key=lambda row:row['decision_time_unix_ms'])
 if not train_rows or not eval_rows:
  raise ValueError('no fresh, non-overlapping post-embargo evaluation rows; wait for more Relay capture data')
@@ -393,6 +394,7 @@ report={'schema':'td_market_data_laya_prepare_result','version':1,
  'cumulative_matured_history_rows':len(historical),
  'historical_training_rows_before_embargo':len(historical_training),
  'historical_time_split_evaluation_rows':len(historical_evaluation),
+ 'fresh_future_evaluation_rows':sum(row.get('evaluation_role')=='fresh_future' for row in eval_rows),
  'historical_evaluation_window_ms':{'start':historical_eval_start,'end':historical_eval_end},
  'historical_evaluation_role':'retrospective_time_split; outcomes may have been included in earlier fine-tuning rounds',
  'cumulative_market_context_reconciled_rows':canonical_context_rows,
@@ -462,9 +464,31 @@ always_flat={'evaluation_rows':len(eval_rows),'prediction_counts':{'flat':len(ev
  'macro_f1':sum(f1s.values())/len(classes),'confusion_actual_by_predicted':always_flat_matrix,
  'trades':0,'cost_bps':0.0,'gross_pnl_bps':0.0,'net_pnl_bps':0.0,
  'net_pnl_bps_per_decision':0.0}
+always_flat_by_role={}
+for role in sorted({row.get('evaluation_role','unspecified') for row in eval_rows}):
+ role_rows=[row for row in eval_rows if row.get('evaluation_role','unspecified')==role]
+ counts=Counter(row['expected']['target_position'] for row in role_rows)
+ role_matrix={truth:{guess:0 for guess in classes} for truth in classes}
+ for row in role_rows: role_matrix[row['expected']['target_position']]['flat']+=1
+ role_recalls=[]; role_f1s=[]
+ for label in classes:
+  support=sum(role_matrix[label].values())
+  predicted=sum(role_matrix[truth][label] for truth in classes)
+  recall=role_matrix[label][label]/support if support else 0.0
+  precision=role_matrix[label][label]/predicted if predicted else 0.0
+  role_recalls.append(recall)
+  role_f1s.append(2*precision*recall/(precision+recall) if precision+recall else 0.0)
+ always_flat_by_role[role]={'evaluation_rows':len(role_rows),
+  'evaluation_label_counts':dict(sorted(counts.items())),
+  'accuracy':counts.get('flat',0)/len(role_rows),
+  'balanced_accuracy':sum(role_recalls)/len(classes),
+  'macro_f1':sum(role_f1s)/len(classes),
+  'confusion_actual_by_predicted':role_matrix,'trades':0,'net_pnl_bps':0.0}
 baselines={'evaluation_rows':len(eval_rows),'evaluation_label_counts':label_counts['evaluation'],
- 'policy':'exploratory baselines on the frozen fresh holdout; no threshold tuning',
- 'always_flat':always_flat,'untuned_laya':untuned_evaluation}
+ 'evaluation_role_counts':dict(sorted(Counter(row.get('evaluation_role','unspecified') for row in eval_rows).items())),
+ 'policy':'frozen mixed-role evaluation; historical retrospective and fresh future roles are reported separately; no threshold tuning',
+ 'always_flat':always_flat,'always_flat_by_evaluation_role':always_flat_by_role,
+ 'untuned_laya':untuned_evaluation}
 (WORK/'laya-recursive-gpu-baselines.json').write_text(json.dumps(
  baselines,ensure_ascii=False,sort_keys=True,indent=2)+'\n')
 print(json.dumps({'event':'frozen_holdout_baselines',**baselines},ensure_ascii=False,sort_keys=True),flush=True)

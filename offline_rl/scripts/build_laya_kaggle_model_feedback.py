@@ -184,7 +184,8 @@ for branch in branches:
   net=gross-charged_cost
   outcome_class='flat' if net==0 else 'profitable' if net>0 else 'loss-making'
   probabilities=prediction.get('probabilities') or {}
-  result={'action':prediction['predicted'],'confidence':max(probabilities.values()) if probabilities else None,
+  result={'action':prediction['predicted'],'evaluation_role':prediction.get('evaluation_role','unspecified'),
+   'confidence':max(probabilities.values()) if probabilities else None,
    'probabilities':probabilities,'estimated_net_return_bps':round(net,6),
    'outcome_class':outcome_class,'gross_return_bps':round(gross,6),
    'round_trip_cost_bps':round(charged_cost,6),
