@@ -231,6 +231,7 @@ def read_jsonl(path):
 
 audit_errors=Counter()
 top_level_outcome_mismatches=Counter()
+top_level_field_absences=Counter()
 experience_rows=read_jsonl(experience/'paper-trade-decisions.jsonl')
 history={}; history_groups={}; duplicate_same=0; conflicting_timestamps=set(); matured_valid=0
 for item in experience_rows:
@@ -260,6 +261,8 @@ for item in experience_rows:
   ('market_features',item.get('features'),source_state.get('market_features')),
   ('market_context',item.get('market_context'),source_state.get('market_context')),
   ('questions',item.get('questions'),source.get('questions'))):
+  if field=='questions' and 'questions' not in item:
+   top_level_field_absences[field]+=1; continue
   if canonical(left)!=canonical(right): top_level_outcome_mismatches[field]+=1
  matured_valid+=1
  history_groups.setdefault(ts,[]).append(item)
@@ -380,6 +383,7 @@ audit={'cumulative_rows':len(experience_rows),'cumulative_matured_valid_rows':ma
   if item.get('decision_time_unix_ms') in raw_conflicting_timestamps),
  'cumulative_conflict_field_timestamp_counts':dict(conflict_field_counts),
  'cumulative_top_level_vs_source_mismatch_fields':dict(top_level_outcome_mismatches),
+ 'cumulative_top_level_field_absences':dict(top_level_field_absences),
  'cumulative_training_history_source':training_history_source,
  'published_training_view_rows':len(history) if training_history_source=='published_canonical_training_view_v1' else None,
  'published_training_view_manifest':training_view_manifest,
