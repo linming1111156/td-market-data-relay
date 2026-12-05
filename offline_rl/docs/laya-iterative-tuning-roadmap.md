@@ -2,14 +2,20 @@
 
 本页按当前仓库实现描述 GPU 微调路径。实时 kernel 状态和额度会变化；每次启动前都必须查询 Kaggle CLI，不要把文档里的历史额度或运行状态当作实时值。原始 capture、准备数据、checkpoint、预测和完整运行报告保留在 Kaggle。
 
-## 当前状态（Kaggle CLI 核实于 2026-12-05）
+## 当前状态（Kaggle 核实于 2026-12-05）
 
-- **最近一轮 `gpu-recursive-round-v67` 已完成。**原 GPU notebook `minglinl99/laya-gpu-finetune` version 42 状态为 `COMPLETE`；日志确认 Tesla T4/CUDA，RLCD 和 soft-ce 两个分支都完成微调与冻结评估。当前官方额度 GPU 已用 0.26h、剩余 29.74/30h，刷新时间 2026-12-12 00:00 UTC。
-- 两支分别使用 0.044964h 和 0.046798h GPU 时间，合计 0.091762h。训练用 742 行、校准 82 行，训练输入使用 v71 规范历史视图；Relay loss ledger 374 条记录中，训练候选 155 行被明确缺口遮掩。训练类别下采样前 flat/long/short 为 1327/205/209，下采样后为 410/205/209。
-- 冻结评估共 376 行，其中历史回测 368、新鲜前向留出仅 8 行（flat/long/short 为 3/2/3）。未微调基线和两个微调分支在两组都全预测 short。8 条新鲜留出净 PnL +56.042 bps（费用 240 bps）；368 条历史回测净 PnL -8723.954 bps。样本与预测行为都不足以说明微调改善了决策；温度校准达到 5.0 上限。
-- 成熟反馈已发布到体验数据集 version 72（Ready）：累计 2,329 条决策，2,314 条有效、15 条无效；本轮新增 376 条。下一轮应以 `gpu-recursive-round-v67` 为上一轮 ID；但当前 8 条新鲜留出远低于至少 200 条、覆盖 7 个以上 UTC 日期的比较目标，因此先等待新的前向窗口，不重复微调旧留出。
-- **数据准备复用情况：本轮没有复用 CPU 准备输出。**GPU 日志记载 `raw_preparation_source=gpu_session_cache_or_build`、`raw_relay_preparation_cache_hit=false`、`cpu_preparation_loss_mask=null`，并在 GPU kernel 内重新准备数据；Relay ledger 后续在 GPU 侧读取并遮掩成功。CPU notebook 的准备缓存键和产物放在该任务的 `/kaggle/working`，不能跨独立 kernel 运行持久复用。CPU 输出由 GPU notebook 的 `kernel_sources` 挂载，但本轮 GPU 没有发现符合条件的准备 manifest；CPU version 30 是保存未运行版本，是否因此导致可挂载输出缺失尚未从 Kaggle 输出文件清单确认。下次准备前先让 CPU notebook 运行并发布带有 `manifest.json`、`report.json`、`train.jsonl`、`evaluation.jsonl` 的输出，再用 GPU 日志确认 `cpu_prepared_output_reused`；未确认命中时应记录实际 GPU 侧准备，不能写成已复用。
-- 提交规则已调整：直接使用 Kaggle CLI 更新固定 GPU notebook；不要求先打开 Draft Session。若状态为 `QUEUED`，视为 Kaggle GPU 容量等待，监控同一 kernel 的 status/logs，不重复提交、不因此切换 CPU。不得进行 CPU 模型微调。
+- **最近一轮 `gpu-recursive-round-v67` 已完成。**原 GPU notebook `minglinl99/laya-gpu-finetune` version 42 状态为 `COMPLETE`；日志确认 Tesla T4/CUDA，RLCD 和 soft-ce 两个分支均完成微调与冻结评估。当前官方额度最近一次读取为 GPU 已用 0.26h、剩余 29.74/30h，刷新时间 2026-12-12 00:00 UTC。
+- 两支分别使用 0.044964h 和 0.046798h GPU 时间，合计 0.091762h。训练器使用 742 行、校准 82 行；Relay loss ledger 的 374 条记录中，训练候选 155 行被缺口遮掩。训练类别下采样前 flat/long/short 为 1327/205/209，下采样后为 410/205/209。
+- 冻结评估共 376 行，其中历史回测 368、新鲜前向留出 8 行（flat/long/short 为 3/2/3）。未微调基线和两个微调分支都全预测 short。8 条新鲜留出净 PnL +56.042 bps（成本 240 bps）；368 条历史回测净 PnL -8723.954 bps。没有证据表明微调改善交易决策；温度校准到达 5.0 上限。
+- 成熟反馈已发布到体验数据集 version 72（Ready）：累计 2,329 条决策，2,314 条有效、15 条无效；本轮新增 376 条。
+- **按现有数据检查扩充新鲜留出：未扩成，当前可用新鲜数为 0。**CPU notebook version 31 在 Relay increment v74 与体验集 v72 上完成数据准备：426 条评估候选时间为 2026-11-30 01:31 至 2026-12-04 22:31 UTC，全部与体验集时间戳重叠；遮掩 155 条 Relay loss 区间训练候选后保留 1,536 条训练候选，其中 271 个时间戳不在累计体验集。那些时间戳位于训练切分，且 v67 已使用同一准备训练切分；日志没有逐行清单，不能把其中任何一部分追认成未见留出。v31 没有训练模型（`trained: false`）。因此现有已评估/已训练数据不能提供 200 条真正新鲜前向留出；需要未来尚未进入模型训练的成熟时间段。不要把历史回测、训练行或累计集重叠行改名计入新鲜数。
+- **缓存事实：**v67 GPU 日志记载 `raw_preparation_source=gpu_session_cache_or_build`、`raw_relay_preparation_cache_hit=false`、`cpu_preparation_loss_mask=null`；它在 GPU kernel 内重新准备并从 Relay ledger 遮掩。CPU notebook 的 `/kaggle/working` 缓存不能跨独立 kernel 运行持久复用；v31 使用了当前 CPU 项目生成的准备产物，但尚未证明 v67 当时挂载/复用了它。不要再以重复准备来试图增加留出。
+- **同步约定与误操作记录：**用户要求 VPS 每天最多同步一次。v74 已是当日同步版本；我之后错误地额外提交了固定 Relay kernel version 30。该任务已完成并发布 increment v75（新增 35 个 capture ID，最新列出的归档时间为 2026-12-05 02:02 UTC，600 条 remote loss records）。这是不应发生的重复同步；不再基于这次多余同步触发当天第二次准备或训练。后续遵守每天一次同步，排队仅监控，不重复 push。
+- 提交规则：直接用 Kaggle CLI 更新固定 GPU notebook，不要求打开 Draft Session。若状态为 `QUEUED`，按 Kaggle GPU 容量等待，监控同一 kernel 的状态和日志；不得重复提交，也不因此回退 CPU 微调。
+
+## 历史运行记录
+
+下方逐轮记录保留当时的状态与诊断；若与本节当前状态不同，以本节和 Kaggle 实时 CLI 为准。
 
 ## 历史运行记录
 
