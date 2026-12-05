@@ -6,10 +6,12 @@
 
 - 最新 GPU 轮 `gpu-recursive-round-v69` 已在固定 notebook `minglinl99/laya-gpu-finetune` version 44 完成；日志确认 Tesla T4/CUDA。两支分别训练 0.047545h 和 0.049189h，合计 0.096734 GPU 小时。官方额度最新读取为已用 0.51h、剩余 29.49/30h，刷新时间 2026-12-12 00:00 UTC。
 - 输入是体验集 version 79，历史分区为 1,476 条训练、370 条留出；训练器最终使用 649 条训练和 72 条校准，留出 370 条。训练类别平衡后为 flat/long/short = 352/176/193，留出为 225/56/89。模型从原始 `convaiinnovations/laya` 基座启动，不接续旧微调 checkpoint。
-- **370 条扩大留出没有显示微调改善。**未微调基线、RLCD 和 soft-ce 都预测全部为 short，准确率 0.2405、balanced accuracy 0.3333、macro-F1 0.1293，费用后净收益均为 -8,581.97 bps（370 笔交易，成本 11,100 bps）。always-flat 基线净收益为 0，accuracy 0.6081、balanced accuracy 0.3333、macro-F1 0.2521。两支微调结果与未微调基线相同，当前应先查为何决策头塌缩为单一类别。
+- **370 条扩大留出没有显示微调改善。**未微调基线、RLCD 和 soft-ce 都预测全部为 short，准确率 0.2405、balanced accuracy 0.3333、macro-F1 0.1293，费用后净收益均为 -8,581.97 bps（370 笔交易，成本 11,100 bps）。always-flat 基线净收益为 0，accuracy 0.6081、balanced accuracy 0.3333、macro-F1 0.2521。
+- **全 short 的原因已完成只读诊断。**训练/留出共 1,476/370 行，标签按 `forward_mark_return_bps` 与 `label_threshold_bps` 重算的 mismatch 均为 0；训练题目 schema 只有 1 种，训练器 skipped 为空。特征有变化；平衡后训练类别为 352/176/193。逐样本检查显示，两支的 action 与概率 argmax 在 370/370 行一致，排除 action 解码错位；平均概率为 short 0.3676、flat 0.3183、long 0.3140，short 对次高类别平均只领先 0.0486，且按真实类别分组后概率几乎不变。RLCD 与 soft-ce 两支逐行平均概率差仅 0.000125。未微调基座本来也全预测 short，因此目前证据指向模型输出仍是近似固定的 short 偏置，没有学出随市场状态变化的类别排序；不是标签类别失衡造成的。
+- 两支均只训练 1 个 epoch、冻结 encoder，内部拆为 649 条训练与 72 条校准；温度拟合在 72 条上两次都碰到 5.0 上限。校准改善了概率损失/Brier/ECE，却没有改变类别排序。下一步应查训练信号是否真正进入 Laya 的选择头，再做单变量对照（优先比较冻结与解冻 encoder），继续复用相同 370 条留出；暂不只靠扩大样本或重复相同损失分支。
 - GPU 反馈已发布为体验集 version 80（Ready），新增 370 条决策记录，累计 2,707 条（2,692 有效、15 无效）。反馈发布时漏带 370 条固定分区文件；已在 version 81（Ready）重建布局，并同步修正反馈发布器，后续版本保留训练/留出分区。
 - version 81 中完整成熟训练视图仍为 1,846 行：flat 1,332、long 232、short 282。固定留出 370 条，类别 flat/long/short = 225/56/89；之前的 8 条真正前向样本在这 370 条内，不另行加算。它们是历史留出而非新的未来数据。
-- 下一步审查标签、费用目标、类平衡和决策头输出；先改进这些并在同一 370 条留出上建立可复现对照，再决定下一轮 GPU 假设。今天不再同步 VPS。
+- 下一步在 Kaggle 上审查 Laya 训练目标/选择头实现，并用同一 370 条留出做冻结与解冻 encoder 的单变量 GPU 对照。今天不再同步 VPS。
 - 提交规则：训练仍只更新固定 GPU notebook；`QUEUED` 时监控同一任务，不重复 push、不回退到 CPU 微调。数据整理与统计可以用 Kaggle CPU notebook，不做 CPU 模型微调。
 
 ## 历史运行记录
