@@ -4,14 +4,12 @@
 
 ## 当前状态（Kaggle 核实于 2026-12-05）
 
-- **最近一轮 `gpu-recursive-round-v67` 已完成。**原 GPU notebook `minglinl99/laya-gpu-finetune` version 42 状态为 `COMPLETE`；日志确认 Tesla T4/CUDA，RLCD 和 soft-ce 两个分支均完成微调与冻结评估。当前官方额度最近一次读取为 GPU 已用 0.26h、剩余 29.74/30h，刷新时间 2026-12-12 00:00 UTC。
-- 两支分别使用 0.044964h 和 0.046798h GPU 时间，合计 0.091762h。训练器使用 742 行、校准 82 行；Relay loss ledger 的 374 条记录中，训练候选 155 行被缺口遮掩。训练类别下采样前 flat/long/short 为 1327/205/209，下采样后为 410/205/209。
-- 冻结评估共 376 行，其中历史回测 368、新鲜前向留出 8 行（flat/long/short 为 3/2/3）。未微调基线和两个微调分支都全预测 short。8 条新鲜留出净 PnL +56.042 bps（成本 240 bps）；368 条历史回测净 PnL -8723.954 bps。没有证据表明微调改善交易决策；温度校准到达 5.0 上限。
-- 成熟反馈已发布到体验数据集 version 72（Ready）：累计 2,329 条决策，2,314 条有效、15 条无效；本轮新增 376 条。
-- **按现有数据检查扩充新鲜留出：未扩成，当前可用新鲜数为 0。**CPU notebook version 31 在 Relay increment v74 与体验集 v72 上完成数据准备：426 条评估候选时间为 2026-11-30 01:31 至 2026-12-04 22:31 UTC，全部与体验集时间戳重叠；遮掩 155 条 Relay loss 区间训练候选后保留 1,536 条训练候选，其中 271 个时间戳不在累计体验集。那些时间戳位于训练切分，且 v67 已使用同一准备训练切分；日志没有逐行清单，不能把其中任何一部分追认成未见留出。v31 没有训练模型（`trained: false`）。因此现有已评估/已训练数据不能提供 200 条真正新鲜前向留出；需要未来尚未进入模型训练的成熟时间段。不要把历史回测、训练行或累计集重叠行改名计入新鲜数。
-- **缓存事实：**v67 GPU 日志记载 `raw_preparation_source=gpu_session_cache_or_build`、`raw_relay_preparation_cache_hit=false`、`cpu_preparation_loss_mask=null`；它在 GPU kernel 内重新准备并从 Relay ledger 遮掩。CPU notebook 的 `/kaggle/working` 缓存不能跨独立 kernel 运行持久复用；v31 使用了当前 CPU 项目生成的准备产物，但尚未证明 v67 当时挂载/复用了它。不要再以重复准备来试图增加留出。
-- **同步约定与误操作记录：**用户要求 VPS 每天最多同步一次。v74 已是当日同步版本；我之后错误地额外提交了固定 Relay kernel version 30。该任务已完成并发布 increment v75（新增 35 个 capture ID，最新列出的归档时间为 2026-12-05 02:02 UTC，600 条 remote loss records）。这是不应发生的重复同步；不再基于这次多余同步触发当天第二次准备或训练。后续遵守每天一次同步，排队仅监控，不重复 push。
-- 提交规则：直接用 Kaggle CLI 更新固定 GPU notebook，不要求打开 Draft Session。若状态为 `QUEUED`，按 Kaggle GPU 容量等待，监控同一 kernel 的状态和日志；不得重复提交，也不因此回退 CPU 微调。
+- 最新 GPU 轮 `gpu-recursive-round-v68` 已在固定 notebook `minglinl99/laya-gpu-finetune` version 43 完成；日志确认实际设备为 Tesla T4/CUDA。Kaggle 官方额度最近读取为已用 0.38h、剩余 29.62/30h，刷新时间 2026-12-12 00:00 UTC。该额度读数不用于推断单轮消耗。
+- 累计体验集已按“训练历史 / 新鲜前向评估 / 历史回测”分开整理并发布为 version 78（Ready）。它从现有 version 76 开始重建，没有触发 Relay/VPS 同步。规范成熟训练视图 1,846 行：flat 1,332、long 232、short 282；合并 475 条完全重复时间戳记录，排除 1 条字段不一致记录和 15 条无效/未成熟记录，未发现冲突时间戳组。
+- 评估历史保留为独立 ledger，按决策 ID 和策略保存每条结果，避免相同时间戳上的不同决策被折叠：共 1,492 条策略评估记录，其中 8 个新鲜前向决策、1,476 条历史回测策略记录。此次重排没有把旧回测改称新鲜留出，也没有增加新鲜样本数；下一步从这个整理后的累计集审查训练入口、标签/收益/费用对齐和评估切分，再决定是否启动下一轮 GPU 对照。
+- 数据集入口：训练使用 `laya-training-history-v1.jsonl`；评估使用 `laya-fresh-forward-evaluations-v1.jsonl` 与 `laya-historical-retrospective-evaluations-v1.jsonl`。原始 `paper-trade-decisions.jsonl` 和 `quality-events.jsonl` 也保留，便于追溯。
+- 今天不再同步数据。后续除非用户要求或到达下一次日同步窗口，先直接检查并使用已发布的累计数据；新增同步数据也必须走同一套整理布局，不能绕过规范训练视图。
+- 提交规则：训练仍只更新固定 GPU notebook；`QUEUED` 时监控同一任务，不重复 push、不回退到 CPU 微调。数据整理与统计可以用 Kaggle CPU notebook，不做模型微调，也不消耗 GPU 额度。
 
 ## 历史运行记录
 
