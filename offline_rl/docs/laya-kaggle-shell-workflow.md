@@ -37,13 +37,16 @@ $SCRIPT logs FEEDBACK
 # 逐阶段更新固定 Kaggle 项目
 $SCRIPT relay
 $SCRIPT prepare
-$SCRIPT train gpu-recursive-round-v66 0 --encoder-unfreeze-ablation
+$SCRIPT layout
+$SCRIPT train PREVIOUS_FEEDBACK_ROUND 0 --historical-only --encoder-unfreeze-ablation
 $SCRIPT feedback gpu-recursive-round-v67 --evaluation-confirmed
 ```
 
 `train` 的第一个参数是**当前累计数据集最后一次已发布的 feedback round ID**，不是这次新训练的 ID。第二个参数是其他已知 GPU 任务预留小时；若没有其他预留，填 `0`。命令直接通过 Kaggle CLI 提交现有 GPU notebook，不要求先打开网页 session。脚本会读取官方最新 quota，并把计划分支各自 1.5 小时一起计入额度。
 
 默认两支是 RLCD depth 1 与 soft-ce depth 1。可加 `--encoder-unfreeze-ablation`，改为相同 soft-ce depth 1 下 encoder 冻结/解冻配对；也可加 `--recurrent-depth-ablation`，再加入 soft-ce depth 2。两分支按每支 1.5 小时计划共预留 3 小时，三分支共预留 4.5 小时。所有对照在同一训练和留出切分上运行，结果必须看费用后 PnL，不能预先假定分类指标代表策略变好。
+
+`--historical-only` 明确只用累计体验集中的历史切分，不挂载或同步 Relay；留出是回顾性历史数据，不能算新鲜 forward 样本。`layout` 只在原有反馈项目上重排现有累计数据集文件，不同步 Relay，也不训练模型。
 
 `feedback` 的参数是**本次新训练要发布的 feedback round ID**，应使用未用过的序号。当前 v66 训练已回写完成；示例展示下一次可用的 ID，但只有 Relay 同步到比 v66 留出更新的 capture 且数据审计通过后，才启动该命令。发布 feedback 前，`--evaluation-confirmed` 要求先在 GPU 日志确认实际 CUDA、所有计划分支完成、冻结评估已经落盘。若包含不同循环深度，feedback 会为每个 loss/depth 组合建立独立策略名，避免 depth 2 覆盖 depth 1 的结果。
 
@@ -71,7 +74,7 @@ $SCRIPT feedback gpu-recursive-round-v67 --evaluation-confirmed
 
 1. `$SCRIPT relay`，等待 Relay kernel 完成；用 `$SCRIPT logs RELAY` 看是否有新 capture 和新数据集版本。
 2. `$SCRIPT prepare`，等待 CPU 数据准备完成；用 `$SCRIPT logs CPU` 看候选评估行。无新鲜时间窗时，不重复使用旧 held-out。
-3. 调用 `$SCRIPT train PREVIOUS_FEEDBACK_ROUND OTHER_GPU_HOURS [--encoder-unfreeze-ablation|--recurrent-depth-ablation]`。命令通过 Kaggle CLI 提交同一个 GPU notebook，生成器会保留独立的数据准备、每个 GPU 分支、汇总和反馈 cells。
+3. 调用 `$SCRIPT train PREVIOUS_FEEDBACK_ROUND OTHER_GPU_HOURS [--historical-only] [--encoder-unfreeze-ablation|--recurrent-depth-ablation]`。命令通过 Kaggle CLI 提交同一个 GPU notebook，生成器会保留独立的数据准备、每个 GPU 分支、汇总和反馈 cells。
 4. 若 Queued，重复调用 `status`/`logs GPU` 观察同一版本，等待 Kaggle 分配 GPU；不要重复提交。完成后，从日志确认实际 CUDA、计划分支完成、冻结指标和留出标签已固定。
 5. 在原 GPU notebook 的反馈 cell 中运行 `$SCRIPT train` 生成的成熟结果回写 cell；确认日志中的 `published_version`、新数据集版本及累计行数。反馈 cell 只读取同一 Kaggle session 的训练产物，避免跨 kernel 找不到 summary。
 6. 只有新留出窗口已经成熟、且不会泄漏回上一轮评估时，才用刚发布的 `NEW_FEEDBACK_ROUND` 开始下一次 `train`。
@@ -99,4 +102,4 @@ done
 
 实际递归周期仍按上面的阶段顺序推进；GPU 完成并冻结评估、feedback 新版发布、标签成熟后，再启动下一轮。`cycle-help` 会打印阶段清单。Shell 每次只执行你明确调用的阶段，不会后台自行开始下一轮。
 
-每日数据批次按 `$SCRIPT relay` → 等待同步完成 → `$SCRIPT prepare` 执行一次。若没有新 capture，停止该批次；不要为获得模型效果重复跑相同索引。v70 的累计旧记录已在 v71 发布规范训练视图：优先用 `laya-training-history-v1.jsonl`，旧版输入则由递归准备器用已校验的顶层 context 规范化历史记录。
+每日数据批次按 `$SCRIPT relay` → 等待同步完成 → `$SCRIPT prepare` 执行一次。若没有新 capture，停止该批次；不要为获得模型效果重复跑相同索引。当前累计体验集 version 82 包含规范训练视图 `laya-training-history-v1.jsonl`；使用 `--historical-only` 时复用其中已保存的历史训练/留出分区。

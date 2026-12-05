@@ -2,17 +2,15 @@
 
 本页按当前仓库实现描述 GPU 微调路径。实时 kernel 状态和额度会变化；每次启动前都必须查询 Kaggle CLI，不要把文档里的历史额度或运行状态当作实时值。原始 capture、准备数据、checkpoint、预测和完整运行报告保留在 Kaggle。
 
-## 当前状态（Kaggle 核实于 2026-12-05）
+## 当前状态（Kaggle 核实于 2026-12-06）
 
-- 最新 GPU 轮 `gpu-recursive-round-v69` 已在固定 notebook `minglinl99/laya-gpu-finetune` version 44 完成；日志确认 Tesla T4/CUDA。两支分别训练 0.047545h 和 0.049189h，合计 0.096734 GPU 小时。官方额度最新读取为已用 0.51h、剩余 29.49/30h，刷新时间 2026-12-12 00:00 UTC。
-- 输入是体验集 version 79，历史分区为 1,476 条训练、370 条留出；训练器最终使用 649 条训练和 72 条校准，留出 370 条。训练类别平衡后为 flat/long/short = 352/176/193，留出为 225/56/89。模型从原始 `convaiinnovations/laya` 基座启动，不接续旧微调 checkpoint。
-- **370 条扩大留出没有显示微调改善。**未微调基线、RLCD 和 soft-ce 都预测全部为 short，准确率 0.2405、balanced accuracy 0.3333、macro-F1 0.1293，费用后净收益均为 -8,581.97 bps（370 笔交易，成本 11,100 bps）。always-flat 基线净收益为 0，accuracy 0.6081、balanced accuracy 0.3333、macro-F1 0.2521。
-- **全 short 的原因已完成只读诊断。**训练/留出共 1,476/370 行，标签按 `forward_mark_return_bps` 与 `label_threshold_bps` 重算的 mismatch 均为 0；训练题目 schema 只有 1 种，训练器 skipped 为空。特征有变化；平衡后训练类别为 352/176/193。逐样本检查显示，两支的 action 与概率 argmax 在 370/370 行一致，排除 action 解码错位；平均概率为 short 0.3676、flat 0.3183、long 0.3140，short 对次高类别平均只领先 0.0486，且按真实类别分组后概率几乎不变。RLCD 与 soft-ce 两支逐行平均概率差仅 0.000125。未微调基座本来也全预测 short，因此目前证据指向模型输出仍是近似固定的 short 偏置，没有学出随市场状态变化的类别排序；不是标签类别失衡造成的。
-- 两支均只训练 1 个 epoch、冻结 encoder，内部拆为 649 条训练与 72 条校准；温度拟合在 72 条上两次都碰到 5.0 上限。校准改善了概率损失/Brier/ECE，却没有改变类别排序。下一步应查训练信号是否真正进入 Laya 的选择头，再做单变量对照（优先比较冻结与解冻 encoder），继续复用相同 370 条留出；暂不只靠扩大样本或重复相同损失分支。
-- GPU 反馈已发布为体验集 version 80（Ready），新增 370 条决策记录，累计 2,707 条（2,692 有效、15 无效）。反馈发布时漏带 370 条固定分区文件；已在 version 81（Ready）重建布局，并同步修正反馈发布器，后续版本保留训练/留出分区。
-- version 81 中完整成熟训练视图仍为 1,846 行：flat 1,332、long 232、short 282。固定留出 370 条，类别 flat/long/short = 225/56/89；之前的 8 条真正前向样本在这 370 条内，不另行加算。它们是历史留出而非新的未来数据。
-- 下一步在 Kaggle 上审查 Laya 训练目标/选择头实现，并用同一 370 条留出做冻结与解冻 encoder 的单变量 GPU 对照。今天不再同步 VPS。
-- 提交规则：训练仍只更新固定 GPU notebook；`QUEUED` 时监控同一任务，不重复 push、不回退到 CPU 微调。数据整理与统计可以用 Kaggle CPU notebook，不做 CPU 模型微调。
+- `gpu-recursive-round-v70` 已在固定 GPU notebook `minglinl99/laya-gpu-finetune` version 45 完成。Kaggle 输出报告 Tesla T4/CUDA；冻结 encoder 0.044292 GPU 小时、解冻 encoder 0.065366 GPU 小时，合计 0.109658 小时。官方 CLI 当前显示已用 0.64h、剩余 29.36/30h，刷新时间 2026-12-12 00:00 UTC。网页 Active Events 已清空，kernel status 为 COMPLETE。
+- 本轮从原始 `convaiinnovations/laya` 基座出发，使用体验集 version 81 的成熟历史训练视图：1,846 条规范成熟样本，固定历史留出 370 条。可训练段 1,476 条，类别 flat/long/short = 1,107/176/193；为平衡训练而下采样至 721 条（352/176/193），各支再拆成 649 条训练和 72 条校准。留出类别为 225/56/89。
+- **解冻 encoder 没有带来交易改善，只把全 short 塌缩变成全 flat。**同一 370 条上，未微调基线与冻结分支均预测全 short，净 PnL 均为 -8,581.97 bps（成本 11,100 bps）；解冻分支预测全 flat，0 笔交易、净 PnL 0，与 always-flat 基线相同。always-flat 与解冻分支 accuracy 均为 0.6081，但 balanced accuracy 都只有 0.3333、macro-F1 都为 0.2521；这只是留出集 flat 占多数，不能算模型学会决策。
+- 该 370 条全部是回顾性历史留出，`fresh_future_evaluation_rows=0`；此前的 8 条真正前向样本已经包含其中，不能再次计入。此轮可用于发现“冻结保持 short、解冻转为 flat”，不能证明前向效果。
+- 结果已记入 Kaggle 累计体验集 version 82（Ready，备注 `Add verified GPU model evaluation gpu-recursive-round-v70`）。v70 为 370 条既有决策补记了模型评估，新增决策行数为 0；累计仍为 2,707 条（2,692 有效、15 无效）。规范训练视图仍为 1,846 条，flat/long/short = 1,332/232/282。
+- **下一步先查全 flat 的来源，再做有新信息的 GPU 试验。**本轮训练报告记有 `choice:3-5` abstention threshold = 1.0；与解冻分支 370/370 全 flat 一起构成检查 flat/abstain 映射的具体线索，但还要逐行核对概率和 answer，当前不把它当成已证实根因。对照原始基座、冻结/解冻分支的逐类分数和预测阈值，检查 Laya 选择头的训练目标；不要继续在同一历史留出上重复训练。下一次效果判断必须把真正新鲜、未重叠的 forward 样本与历史回顾指标分开；在没有新鲜留出时不宣称交易能力改善。
+- 今天没有同步 VPS/Relay，也没有 CPU 模型微调。继续使用原 GPU notebook；QUEUED 时监控同一任务而不重复 push。数据、checkpoint、预测与运行报告留在 Kaggle。
 
 ## 历史运行记录
 

@@ -25,7 +25,8 @@ Usage:
   laya-kaggle-iteration.sh logs [GPU|RELAY|CPU|FEEDBACK]
   laya-kaggle-iteration.sh relay
   laya-kaggle-iteration.sh prepare
-  laya-kaggle-iteration.sh train PREVIOUS_FEEDBACK_ROUND RESERVED_GPU_HOURS [--recurrent-depth-ablation|--encoder-unfreeze-ablation]
+  laya-kaggle-iteration.sh layout
+  laya-kaggle-iteration.sh train PREVIOUS_FEEDBACK_ROUND RESERVED_GPU_HOURS [--historical-only] [--recurrent-depth-ablation|--encoder-unfreeze-ablation]
   laya-kaggle-iteration.sh feedback NEW_FEEDBACK_ROUND --evaluation-confirmed
   laya-kaggle-iteration.sh cycle-help
 
@@ -139,20 +140,41 @@ push_cpu_prepare() {
   kaggle kernels push -p "$OUTPUT_DIR/laya-cpu-data-preparation"
 }
 
+rebuild_experience_layout() {
+  assert_not_active "$FEEDBACK_KERNEL"
+  mkdir -p "$OUTPUT_DIR"
+  python3 "$REPO_ROOT/offline_rl/scripts/build_laya_kaggle_experience_layout.py" \
+    --output-dir "$OUTPUT_DIR"
+  kaggle kernels push -p "$OUTPUT_DIR/laya-model-feedback-gpu-recursive-round-v57"
+  printf '\nSubmitted a layout-only update to the existing Kaggle project; it uses the current experience dataset and does not sync Relay or train a model.\n'
+}
+
 push_gpu_train() {
-  local previous_round="${1:-}" reserved="${2:-}" option="${3:-}" extra="${4:-}" ablation=""
+  local previous_round="${1:-}" reserved="${2:-}" option="${3:-}" extra="${4:-}" ablation="" historical_only=0
   # Accept the former flag as a no-op for command-history compatibility.
   if [[ "$option" == "--web-confirmed" ]]; then
-    ablation="$extra"
-  else
-    ablation="$option"
-    [[ -z "$extra" ]] || {
-      printf 'Usage: train PREVIOUS_FEEDBACK_ROUND RESERVED_GPU_HOURS [--recurrent-depth-ablation|--encoder-unfreeze-ablation]\n' >&2
-      return 2
-    }
+    option="$extra"
+    extra=""
   fi
-  if [[ -z "$previous_round" || -z "$reserved" || ( -n "$ablation" && "$ablation" != "--recurrent-depth-ablation" && "$ablation" != "--encoder-unfreeze-ablation" ) ]]; then
-    printf 'Usage: train PREVIOUS_FEEDBACK_ROUND RESERVED_GPU_HOURS [--recurrent-depth-ablation|--encoder-unfreeze-ablation]\n' >&2
+  for flag in "$option" "$extra"; do
+    case "$flag" in
+      "") ;;
+      --historical-only) historical_only=1 ;;
+      --recurrent-depth-ablation|--encoder-unfreeze-ablation)
+        if [[ -n "$ablation" ]]; then
+          printf 'Choose at most one GPU ablation.\n' >&2
+          return 2
+        fi
+        ablation="$flag"
+        ;;
+      *)
+        printf 'Usage: train PREVIOUS_FEEDBACK_ROUND RESERVED_GPU_HOURS [--historical-only] [--recurrent-depth-ablation|--encoder-unfreeze-ablation]\n' >&2
+        return 2
+        ;;
+    esac
+  done
+  if [[ -z "$previous_round" || -z "$reserved" ]]; then
+    printf 'Usage: train PREVIOUS_FEEDBACK_ROUND RESERVED_GPU_HOURS [--historical-only] [--recurrent-depth-ablation|--encoder-unfreeze-ablation]\n' >&2
     return 2
   fi
   if [[ ! "$previous_round" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
@@ -186,6 +208,7 @@ push_gpu_train() {
   )
   [[ "$ablation" == "--recurrent-depth-ablation" ]] && build_args+=(--recurrent-depth-ablation)
   [[ "$ablation" == "--encoder-unfreeze-ablation" ]] && build_args+=(--encoder-unfreeze-ablation)
+  [[ "$historical_only" -eq 1 ]] && build_args+=(--historical-only)
   python3 "$REPO_ROOT/offline_rl/scripts/build_laya_kaggle_recursive_iteration.py" "${build_args[@]}"
   kaggle kernels push -p "$OUTPUT_DIR/laya-gpu-finetune"
   printf '\nSubmitted the existing GPU project. Run `status`/`logs GPU` to monitor it.\n'
@@ -221,6 +244,7 @@ case "${1:-}" in
   logs) show_logs "${2:-GPU}" ;;
   relay) push_relay ;;
   prepare) push_cpu_prepare ;;
+  layout) rebuild_experience_layout ;;
   train) push_gpu_train "${2:-}" "${3:-}" "${4:-}" "${5:-}" ;;
   feedback) push_feedback "${2:-}" "${3:-}" ;;
   cycle-help)

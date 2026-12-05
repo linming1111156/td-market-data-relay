@@ -294,6 +294,9 @@ training_view_path=experience/'laya-training-history-v1.jsonl'
 training_view_manifest_path=experience/'training-view-manifest.json'
 try: training_view_manifest=json.loads(training_view_manifest_path.read_text())
 except (OSError,ValueError): training_view_manifest={}
+if not training_view_manifest:
+ try: training_view_manifest=(json.loads((experience/'manifest.json').read_text()).get('training_view') or {})
+ except (OSError,ValueError): training_view_manifest={}
 training_history_source='reconciled_from_source_record'
 if training_view_path.is_file():
  canonical_history={}
