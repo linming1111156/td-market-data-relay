@@ -37,11 +37,11 @@ $SCRIPT logs FEEDBACK
 # 逐阶段更新固定 Kaggle 项目
 $SCRIPT relay
 $SCRIPT prepare
-$SCRIPT train gpu-recursive-round-v66 0 --web-confirmed --encoder-unfreeze-ablation
+$SCRIPT train gpu-recursive-round-v66 0 --encoder-unfreeze-ablation
 $SCRIPT feedback gpu-recursive-round-v67 --evaluation-confirmed
 ```
 
-`train` 的第一个参数是**当前累计数据集最后一次已发布的 feedback round ID**，不是这次新训练的 ID。第二个参数是从 EgoLite Active Events 查到的其他 GPU 占用小时；若没有其他 GPU 任务，填 `0`。`--web-confirmed` 表示你已经在 EgoLite 打开原 GPU notebook，并查看 Draft Session 和 Active Events。脚本还会读取官方最新 quota，并把计划分支各自 3 小时一起计入额度。
+`train` 的第一个参数是**当前累计数据集最后一次已发布的 feedback round ID**，不是这次新训练的 ID。第二个参数是其他已知 GPU 任务预留小时；若没有其他预留，填 `0`。命令直接通过 Kaggle CLI 提交现有 GPU notebook，不要求先打开网页 session。脚本会读取官方最新 quota，并把计划分支各自 1.5 小时一起计入额度。
 
 默认两支是 RLCD depth 1 与 soft-ce depth 1。可加 `--encoder-unfreeze-ablation`，改为相同 soft-ce depth 1 下 encoder 冻结/解冻配对；也可加 `--recurrent-depth-ablation`，再加入 soft-ce depth 2。两分支按每支 1.5 小时计划共预留 3 小时，三分支共预留 4.5 小时。所有对照在同一训练和留出切分上运行，结果必须看费用后 PnL，不能预先假定分类指标代表策略变好。
 
@@ -54,7 +54,7 @@ $SCRIPT feedback gpu-recursive-round-v67 --evaluation-confirmed
 | 信息 | 命令/位置 |
 | --- | --- |
 | GPU 已用、剩余和刷新时间 | `$SCRIPT status` 或 `uvx --from kaggle --with six kaggle quota` |
-| 训练实际是否开始、是否完成 | `$SCRIPT status`；再看 Kaggle 网页 Active Events 和 `$SCRIPT logs GPU` |
+| 训练实际是否开始、是否完成 | `$SCRIPT status` 和 `$SCRIPT logs GPU` |
 | 设备、CUDA、分支时长、accuracy、macro-F1、费用后 PnL、冻结留出行数 | `$SCRIPT logs GPU`；以日志里的本轮 JSON summary 为准 |
 | Relay 新增 capture、累计归档、坏项和 manifest | `$SCRIPT logs RELAY` |
 | CPU 准备训练/候选评估行数与缓存是否命中 | `$SCRIPT logs CPU`；它只准备数据，不做模型微调 |
@@ -65,14 +65,14 @@ $SCRIPT feedback gpu-recursive-round-v67 --evaluation-confirmed
 
 ## 一轮递归怎么跑
 
-先看当前状态。若 GPU kernel 是 Queued，不要再次 push，也不要仅凭队列推断失败：在 EgoLite 打开**同一个** GPU notebook，检查 Draft Session、Session Metrics 和 Active Events。UI 中的 T4 标签也不等于 Python 进程拿到了 CUDA；训练日志必须显示 CUDA 设备。当前项目曾出现 UI 选中 T4×2、但 Python 是 CPU-only torch 且没有 `/dev/nvidia0` 的情况。
+先看当前状态。若 GPU kernel 是 Queued，不要再次 push，也不要仅凭队列推断失败：这是 Kaggle GPU 容量等待，使用 CLI 对同一个 kernel 查看 status/logs。训练日志必须显示 CUDA 设备；kernel 状态完成本身不代表模型已训练。
 
 前一阶段完成后按顺序调用：
 
 1. `$SCRIPT relay`，等待 Relay kernel 完成；用 `$SCRIPT logs RELAY` 看是否有新 capture 和新数据集版本。
 2. `$SCRIPT prepare`，等待 CPU 数据准备完成；用 `$SCRIPT logs CPU` 看候选评估行。无新鲜时间窗时，不重复使用旧 held-out。
-3. 打开 EgoLite 的固定 GPU notebook，检查 Draft Session/Active Events，并确认没有其他 GPU 预留。调用 `$SCRIPT train PREVIOUS_FEEDBACK_ROUND OTHER_GPU_HOURS --web-confirmed [--encoder-unfreeze-ablation|--recurrent-depth-ablation]`。生成器会保留独立的数据准备、每个 GPU 分支、汇总和反馈 cells。
-4. 若 Queued，回网页检查该事件；重复调用 `status`/`logs GPU` 观察同一版本。直到完成后，从日志确认实际 CUDA、计划分支完成、冻结指标和留出标签已固定。
+3. 调用 `$SCRIPT train PREVIOUS_FEEDBACK_ROUND OTHER_GPU_HOURS [--encoder-unfreeze-ablation|--recurrent-depth-ablation]`。命令通过 Kaggle CLI 提交同一个 GPU notebook，生成器会保留独立的数据准备、每个 GPU 分支、汇总和反馈 cells。
+4. 若 Queued，重复调用 `status`/`logs GPU` 观察同一版本，等待 Kaggle 分配 GPU；不要重复提交。完成后，从日志确认实际 CUDA、计划分支完成、冻结指标和留出标签已固定。
 5. 在原 GPU notebook 的反馈 cell 中运行 `$SCRIPT train` 生成的成熟结果回写 cell；确认日志中的 `published_version`、新数据集版本及累计行数。反馈 cell 只读取同一 Kaggle session 的训练产物，避免跨 kernel 找不到 summary。
 6. 只有新留出窗口已经成熟、且不会泄漏回上一轮评估时，才用刚发布的 `NEW_FEEDBACK_ROUND` 开始下一次 `train`。
 

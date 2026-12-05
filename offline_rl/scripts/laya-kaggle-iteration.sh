@@ -25,7 +25,7 @@ Usage:
   laya-kaggle-iteration.sh logs [GPU|RELAY|CPU|FEEDBACK]
   laya-kaggle-iteration.sh relay
   laya-kaggle-iteration.sh prepare
-  laya-kaggle-iteration.sh train PREVIOUS_FEEDBACK_ROUND RESERVED_GPU_HOURS --web-confirmed [--recurrent-depth-ablation|--encoder-unfreeze-ablation]
+  laya-kaggle-iteration.sh train PREVIOUS_FEEDBACK_ROUND RESERVED_GPU_HOURS [--recurrent-depth-ablation|--encoder-unfreeze-ablation]
   laya-kaggle-iteration.sh feedback NEW_FEEDBACK_ROUND --evaluation-confirmed
   laya-kaggle-iteration.sh cycle-help
 
@@ -46,7 +46,7 @@ assert_not_active() {
   case "$result" in
     *QUEUED*|*RUNNING*|*SUBMITTED*)
       printf '\n%s is still active. Do not push another version.\n' "$kernel" >&2
-      printf 'If Kaggle says QUEUED, inspect this notebook in EgoLite: Draft Session and Active Events.\n' >&2
+      printf 'QUEUED means Kaggle is waiting for GPU capacity. Monitor this same kernel with status/logs; do not push a duplicate.\n' >&2
       return 2
       ;;
   esac
@@ -61,7 +61,7 @@ assert_kernel_complete() {
     *)
       printf '\n%s must complete successfully before continuing.\n' "$kernel" >&2
       if [[ "$result" == *QUEUED* ]]; then
-        printf 'Inspect Draft Session and Active Events in EgoLite; QUEUED alone does not mean failure.\n' >&2
+        printf 'QUEUED means Kaggle is waiting for GPU capacity; monitor this same kernel with status/logs.\n' >&2
       fi
       return 2
       ;;
@@ -140,10 +140,19 @@ push_cpu_prepare() {
 }
 
 push_gpu_train() {
-  local previous_round="${1:-}" reserved="${2:-}" web_confirmed="${3:-}" ablation="${4:-}"
-  if [[ -z "$previous_round" || -z "$reserved" || "$web_confirmed" != "--web-confirmed" || ( -n "$ablation" && "$ablation" != "--recurrent-depth-ablation" && "$ablation" != "--encoder-unfreeze-ablation" ) ]]; then
-    printf 'Usage: train PREVIOUS_FEEDBACK_ROUND RESERVED_GPU_HOURS --web-confirmed [--recurrent-depth-ablation|--encoder-unfreeze-ablation]\n' >&2
-    printf 'Check the existing notebook session and Active Events in EgoLite first.\n' >&2
+  local previous_round="${1:-}" reserved="${2:-}" option="${3:-}" extra="${4:-}" ablation=""
+  # Accept the former flag as a no-op for command-history compatibility.
+  if [[ "$option" == "--web-confirmed" ]]; then
+    ablation="$extra"
+  else
+    ablation="$option"
+    [[ -z "$extra" ]] || {
+      printf 'Usage: train PREVIOUS_FEEDBACK_ROUND RESERVED_GPU_HOURS [--recurrent-depth-ablation|--encoder-unfreeze-ablation]\n' >&2
+      return 2
+    }
+  fi
+  if [[ -z "$previous_round" || -z "$reserved" || ( -n "$ablation" && "$ablation" != "--recurrent-depth-ablation" && "$ablation" != "--encoder-unfreeze-ablation" ) ]]; then
+    printf 'Usage: train PREVIOUS_FEEDBACK_ROUND RESERVED_GPU_HOURS [--recurrent-depth-ablation|--encoder-unfreeze-ablation]\n' >&2
     return 2
   fi
   if [[ ! "$previous_round" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
@@ -180,7 +189,7 @@ push_gpu_train() {
   python3 "$REPO_ROOT/offline_rl/scripts/build_laya_kaggle_recursive_iteration.py" "${build_args[@]}"
   kaggle kernels push -p "$OUTPUT_DIR/laya-gpu-finetune"
   printf '\nSubmitted the existing GPU project. Run `status`/`logs GPU` to monitor it.\n'
-  printf 'If status is QUEUED, inspect Draft Session and Active Events in EgoLite before deciding what to do.\n'
+  printf 'If status is QUEUED, Kaggle is waiting for GPU capacity. Monitor this same kernel with status/logs; do not push a duplicate.\n'
 }
 
 push_feedback() {
@@ -217,17 +226,17 @@ case "${1:-}" in
   cycle-help)
     cat <<'EOF'
 One recursive cycle:
-  1. status; check EgoLite Active Events and the existing GPU session.
+  1. status; check official Kaggle quota and the existing GPU kernel status.
   2. relay; wait until the existing Relay kernel is COMPLETE; inspect logs for new captures.
   3. prepare; wait until the existing CPU preparation kernel is COMPLETE; inspect row counts (this is not model training).
-  4. train PREVIOUS_FEEDBACK_ROUND RESERVED_GPU_HOURS --web-confirmed
-  5. If GPU is QUEUED, inspect the web session and Active Events before any decision; never push a duplicate.
+  4. train PREVIOUS_FEEDBACK_ROUND RESERVED_GPU_HOURS
+  5. If GPU is QUEUED, wait for Kaggle GPU capacity and monitor the same kernel with status/logs; never push a duplicate.
   6. Wait for GPU COMPLETE; inspect logs for actual CUDA, both branches, frozen metrics, and GPU hours.
   7. feedback NEW_FEEDBACK_ROUND --evaluation-confirmed; wait for publication and check the new cumulative dataset version/count.
   8. Start the next cycle only when a fresh held-out window is available and its labels are mature.
 
 For unattended periodic observation only, run `while true; do ... status; sleep 1800; done`.
-Do not cron the train/feedback commands: those need fresh-data, maturity, quota, and web-session checks.
+Do not cron the train/feedback commands: those need fresh-data, maturity, and quota checks.
 EOF
     ;;
   -h|--help|"") usage ;;
