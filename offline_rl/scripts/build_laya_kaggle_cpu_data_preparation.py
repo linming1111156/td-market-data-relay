@@ -102,6 +102,7 @@ def read_jsonl(path):
  return rows
 
 audit_errors=Counter()
+top_level_outcome_mismatches=Counter()
 experience_rows=read_jsonl(experience/'paper-trade-decisions.jsonl')
 history={}; history_groups={}; duplicate_same=0; conflicting_timestamps=set(); matured_valid=0
 for item in experience_rows:
@@ -122,6 +123,16 @@ for item in experience_rows:
   audit_errors['cumulative_maturity_timestamp_mismatch']+=1
  recomputed='long' if forward>cost else 'short' if forward < -cost else 'flat'
  if expected!=recomputed: audit_errors['cumulative_label_recompute_mismatch']+=1
+ source_state=source.get('state') or {}
+ for field,left,right in (
+  ('decision_time',item.get('decision_time_unix_ms'),source.get('decision_time_unix_ms')),
+  ('label',item.get('source_label'),expected),
+  ('forward_return_bps',item.get('forward_mark_return_bps'),forward),
+  ('round_trip_cost_bps',item.get('round_trip_cost_bps'),cost),
+  ('market_features',item.get('features'),source_state.get('market_features')),
+  ('market_context',item.get('market_context'),source_state.get('market_context')),
+  ('questions',item.get('questions'),source.get('questions'))):
+  if canonical(left)!=canonical(right): top_level_outcome_mismatches[field]+=1
  matured_valid+=1
  history_groups.setdefault(ts,[]).append(item)
  previous=history.get(ts)
@@ -130,31 +141,45 @@ for item in experience_rows:
  else: conflicting_timestamps.add(ts)
 
 conflict_field_counts=Counter(); conflict_field_timestamp_counts=Counter()
-top_level_outcome_mismatches=Counter()
 for ts in sorted(conflicting_timestamps):
  group=history_groups.get(ts,[])
  per_field={}
  for item in group:
-  source=item.get('source_record') or {}; source_outcome=source.get('outcome') or {}
-  for field,left,right in (
-   ('decision_time',item.get('decision_time_unix_ms'),source.get('decision_time_unix_ms')),
-   ('label',item.get('source_label'),(source.get('expected') or {}).get('target_position')),
-   ('forward_return_bps',item.get('forward_mark_return_bps'),source_outcome.get('forward_mark_return_bps')),
-   ('round_trip_cost_bps',item.get('round_trip_cost_bps'),source_outcome.get('round_trip_cost_bps'))):
-   if canonical(left)!=canonical(right):
-    top_level_outcome_mismatches[field]+=1
   for field in ('decision_time_unix_ms','source_label','forward_mark_return_bps',
-                'round_trip_cost_bps','market_features','questions'):
+                'round_trip_cost_bps','market_features','market_context','questions'):
    if field=='decision_time_unix_ms': value=item.get('decision_time_unix_ms')
    elif field=='source_label': value=item.get('source_label')
    elif field in ('forward_mark_return_bps','round_trip_cost_bps'): value=(item.get('source_record',{}).get('outcome') or {}).get(
     'forward_mark_return_bps' if field=='forward_mark_return_bps' else 'round_trip_cost_bps')
-   elif field=='market_features': value=(item.get('source_record',{}).get('state') or {}).get('market_features')
+   elif field in ('market_features','market_context'): value=(item.get('source_record',{}).get('state') or {}).get(field)
    else: value=(item.get('source_record') or {}).get('questions')
    per_field.setdefault(field,set()).add(canonical(value))
  for field,values in per_field.items():
   if len(values)>1:
    conflict_field_counts[field]+=1; conflict_field_timestamp_counts[field]+=1
+
+raw_history=history
+raw_conflicting_timestamps=set(conflicting_timestamps)
+training_view_path=experience/'laya-training-history-v1.jsonl'
+training_view_manifest_path=experience/'training-view-manifest.json'
+try: training_view_manifest=json.loads(training_view_manifest_path.read_text())
+except (OSError,ValueError): training_view_manifest={}
+training_history_source='reconciled_from_source_record'
+if training_view_path.is_file():
+ canonical_history={}
+ for source in read_jsonl(training_view_path):
+  ts=source.get('decision_time_unix_ms')
+  state=source.get('state') or {}
+  if (not isinstance(ts,int) or isinstance(ts,bool)
+      or not isinstance(state.get('market_context'),dict)
+      or not isinstance(state.get('market_features'),dict)
+      or (source.get('expected') or {}).get('target_position') not in ('flat','long','short')):
+   audit_errors['canonical_training_view_invalid_rows']+=1; continue
+  if ts in canonical_history:
+   audit_errors['canonical_training_view_duplicate_timestamps']+=1; continue
+  canonical_history[ts]=source
+ history=canonical_history
+ training_history_source='published_canonical_training_view_v1'
 
 def audit_split(name):
  rows=read_jsonl(PREP/'dataset'/f'{name}.jsonl')
@@ -223,11 +248,14 @@ fresh_eval_labels=Counter((row.get('expected') or {}).get('target_position') for
 audit={'cumulative_rows':len(experience_rows),'cumulative_matured_valid_rows':matured_valid,
  'cumulative_unique_timestamps':len(history),
  'cumulative_identical_duplicate_rows':duplicate_same,
- 'cumulative_conflicting_timestamps':len(conflicting_timestamps),
+ 'cumulative_conflicting_timestamps':len(raw_conflicting_timestamps),
  'cumulative_conflict_rows':sum(1 for item in experience_rows
-  if item.get('decision_time_unix_ms') in conflicting_timestamps),
+  if item.get('decision_time_unix_ms') in raw_conflicting_timestamps),
  'cumulative_conflict_field_timestamp_counts':dict(conflict_field_counts),
  'cumulative_top_level_vs_source_mismatch_fields':dict(top_level_outcome_mismatches),
+ 'cumulative_training_history_source':training_history_source,
+ 'published_training_view_rows':len(history) if training_history_source=='published_canonical_training_view_v1' else None,
+ 'published_training_view_manifest':training_view_manifest,
  'cumulative_quality_counts':dict(audit_errors),
  'train':audit_split('train'),'evaluation':audit_split('evaluation')}
 audit['fresh_evaluation_after_cumulative_exclusion_and_15m_embargo']={

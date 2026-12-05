@@ -16,6 +16,8 @@
 - `no_new_captures` 表示 Relay 在当前保留索引里返回的 capture ID 都已存在于累计 Kaggle 数据集；不是说最新一小时文件没有 ID。一个 capture 是每个 stream/symbol 的闭合归档文件（通常每小时一个 `.jsonl.zst`）。正常流程每日同步一次、随后准备一次；30 分钟状态查看不触发数据同步。
 - **累计旧数据审计与训练视图清理完成。**Paper-trade v70 有 1,953 条记录：1,938 条有效成熟，15 条 invalid 全因 `duplicate_prior_round_decision_timestamp`。有效成熟记录的 source label、forward return、cost、market features 和 questions 与顶层字段一致；标签重算不匹配为 0。99 个重复时间戳组的训练相关标签/收益/成本/固定特征/questions 一致，但嵌套 `source_record.state.market_context` 过时或彼此不同；934/1,938 条与同一行已从冻结 Relay snapshot 校验回填的顶层 context 不一致。另有 1 条有效记录没有可验证 context。
 - Paper-trade dataset v71（Ready）新增 Kaggle 内的规范训练视图 `laya-training-history-v1.jsonl` 和来源清单：使用已校验顶层 context 规范化 934 条，折叠 99 条重复监督记录，排除 1 条缺失 context，生成 1,838 条唯一训练样本；原始 decision 和 quality 文件哈希未变，15 条 invalid 与所有真实 outcome 均保留。递归构建器现优先读取该训练视图；旧版本输入则按同一规则在 Kaggle 内规范化。
+- **已确认 GPU 训练入口缺陷。**从 Kaggle 拉取固定 GPU notebook version 37 的源码确认：v66 使用的入口逐行直接读取 `paper-trade-decisions.jsonl` 中的 `source_record`，没有读取 v71 规范视图，也没有用已校验顶层 `market_context` 替换过时的嵌套 context。v66 日志记录训练器用了 1,881 条训练样本、209 条校准样本、20 条留出；日志没有逐样本时间戳，因此目前不能精确计算其中多少训练行带有旧 context。训练入口已在仓库修正为优先读取 v71，并在 legacy 输入时用顶层已校验 context 规范化。该修复还没有通过新的 GPU 运行验证；当前不启动微调。
+- CPU preparation version 25 的日志明确 `trained: false`，没有送入 GPU 微调。其历史审计未覆盖顶层与嵌套 `market_context` 差异；CPU preparation version 26 已提交到同一 Kaggle CPU notebook，正在后台重跑数据准备并审计 v71 规范训练视图，未启动 GPU 任务。
 - 下一步：每日同步一次 Relay 并准备一次；如有足够新鲜、未重叠的留出，再在原 GPU notebook 启动 v67。v73 当时只有 4 条新鲜留出，因此不能启动微调。最近官方额度为已用 3.16h、剩余 26.84h；不复用旧留出、不做 CPU 模型微调。
 - `gpu-recursive-round-v62` 已在固定 GPU notebook `minglinl99/laya-gpu-finetune` version 31 完成，日志确认 CUDA、2 张 Tesla T4 和 3 个分支。准备集 1,596 行，训练器实际使用 1,437 条；冻结留出 355 行。Relay 准备缓存命中，加入 270 条新训练行；重复或冲突行按日志跳过。
 - 分支结果：RLCD depth 1 用 0.057072 GPU 小时，accuracy 0.107、macro-F1 0.0645、费用后 net PnL -10,744.823 bps；soft-ce depth 1 用 0.059032 小时，指标相同；soft-ce depth 2 用 0.107687 小时，accuracy 0.1887、macro-F1 0.1465、费用后 net PnL -9,474.842 bps。depth 1 两支在 355 条留出上都预测为 short；depth 2 指标相对较好，但三个分支费用后 PnL 都为负，不能判为交易效果改善。
@@ -25,9 +27,9 @@
 
 ## 恢复计划
 
-目前没有证据能把效果不佳归因于单一根因，也没有 GPU 未运行的问题：v66 日志确认 CUDA 和 T4。20 条冻结留出上，冻结 encoder 的微调与未微调模型输出完全相同（全预测 `short`，费用后净 PnL 均为 +12.13 bps）；解冻 encoder 后变成全预测 `flat`（净 PnL 0）。20 条样本只能作为流程信号，不能证明微调有效或无效。更早的 v57–v61 留出多为 2–24 条，v62 虽有 355 条但三个分支费用后 PnL 均显著为负。v70 的 934 条上下文不一致是在 v66 完成后确认的；因为还没有把这些行逐一与 v66 实际训练输入比对，暂时不能断言它是否影响了 v66，也不能将其写成根因。
+已确认 v66 的实际 GPU 输入代码存在上下文读取缺陷：Kaggle notebook version 37 直接取嵌套 `source_record`，没有采用后来在 v71 发布的规范训练视图。v70 中 934 条上下文不一致与该代码路径相符，因此这是一个真实的数据入口问题；由于 v66 日志没有留下逐行训练时间戳，受影响训练样本的精确数量及其对指标的影响仍未知。另一个已确认限制是 v66 只有 20 条留出，无法提供稳定效果结论。v66 日志确认 CUDA/T4 实际运行；冻结 encoder 分支与未微调基线同为全预测 `short`、费用后净 PnL +12.13 bps，解冻分支全预测 `flat`、净 PnL 0。更早的 v57–v61 留出多为 2–24 条，v62 的 355 条留出上三个分支费用后 PnL 都为负。
 
-1. **先修训练输入入口，再谈模型结构。**下一轮只用 paper-trade v71 的规范训练视图；在原 GPU notebook 的日志确认实际读取该视图、样本数和标签分布，并确认点时市场上下文与固定特征来自同一条决策记录。v71 修复尚未通过下一次 GPU notebook 运行验证。
+1. **先修训练输入入口，再谈模型结构。**仓库训练入口已经改为优先读 paper-trade v71 的规范训练视图；CPU version 26 先验证 v71 行数、context reconciliation 和新鲜时间切分。后续原 GPU notebook 只在真正满足训练条件时更新，日志必须显示规范视图来源、样本数和标签分布；目前尚未用 GPU 运行验证此修复。
 2. **先确保评估数据能回答问题。**继续按时间切分并留 embargo；等新鲜、成熟、未重叠留出积累到足以比较的规模后，冻结一次切分。在同一留出上记录 always-flat、未微调和微调三种结果及逐类预测、交易数、费用后 PnL、校准指标。不要把 4 条新鲜留出当成训练理由，也不要重复使用旧留出。
 3. **再做单因素 GPU 对照。**只在上面数据入口和基线可复现后，从原 GPU notebook 跑一个明确假设的微调分支；CUDA/实际 GPU 小时、训练行数、校准行数和预测分布写进结果。若训练后仍退化成单一类别，先查训练目标、类别权重/采样和阈值校准，不继续叠加循环深度或解冻等变量。
 4. **策略门槛只在训练/校准集确定。**留出只做一次冻结评估；负的费用后 PnL 不升级为策略。成熟真实 outcome 仍可追加到累计数据集，但不能把模型预测当真值。
