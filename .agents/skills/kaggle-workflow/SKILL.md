@@ -27,9 +27,9 @@ Before starting or falling back from any GPU-compatible mainline task:
 ### When a GPU kernel reports `QUEUED`
 
 - Do not infer that the run is stuck, failed, or that GPU allocation is unavailable from `QUEUED` alone.
-- Open the existing Kaggle notebook in EgoLite and inspect the web UI's Draft Session and Active Events. Confirm whether the interactive GPU session is open and what the page reports before deciding what to do next.
-- The user has confirmed the existing GPU notebook can run normally when its session is opened. Reuse that existing GPU notebook/session; do not create another GPU project to work around a queued status.
-- Report the observed page/session state and continue monitoring or submit work through that session as appropriate. Treat the run as failed only when the Kaggle page or run logs provide concrete failure evidence.
+- An interactive Draft Session is not a prerequisite for submitting a batch GPU run. Submit the existing notebook with the official CLI even when the web session is off, unless the user explicitly asks to use the interactive session.
+- Treat `QUEUED` as Kaggle scheduler/capacity wait. Keep the same submitted kernel, monitor CLI status and logs, and do not duplicate-push or switch to CPU because of queue time alone.
+- Use EgoLite only when web UI evidence is needed to clarify a status or the user asks for a page inspection. Treat the run as failed only when Kaggle status or logs provide concrete failure evidence.
 
 Record quota before/after, requested and actual device, GPU hours, and any fallback reason with the task's results. Where a roadmap exists, update its evidence after each major task, then commit and push the completed change as the user requested.
 
