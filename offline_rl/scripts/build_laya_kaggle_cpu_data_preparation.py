@@ -158,7 +158,6 @@ for ts in sorted(conflicting_timestamps):
   if len(values)>1:
    conflict_field_counts[field]+=1; conflict_field_timestamp_counts[field]+=1
 
-raw_history=history
 raw_conflicting_timestamps=set(conflicting_timestamps)
 training_view_path=experience/'laya-training-history-v1.jsonl'
 training_view_manifest_path=experience/'training-view-manifest.json'
