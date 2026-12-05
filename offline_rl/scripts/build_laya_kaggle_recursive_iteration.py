@@ -35,7 +35,8 @@ def notebook_source(dataset_ref: str, expected_feedback_round: str,
                     relay_manifest_sha256: str, seed: int,
                     quota_used_hours: float, reserved_gpu_hours: float,
                     plan_hours: float, recurrent_depth_ablation: bool = False,
-                    encoder_unfreeze_ablation: bool = False) -> str:
+                    encoder_unfreeze_ablation: bool = False,
+                    historical_only: bool = False) -> str:
     files = json.dumps(embedded_sources(), separators=(",", ":"))
     source = r'''import base64, hashlib, json, math, os, random, shutil, subprocess, sys, time
 from collections import Counter
@@ -55,6 +56,7 @@ ENCODER_UNFREEZE_ABLATION=__ENCODER_UNFREEZE_ABLATION__; SEED=__SEED__
 BRANCH_COUNT=2 if ENCODER_UNFREEZE_ABLATION else len(LOSSES)+(1 if RECURRENT_DEPTH_ABLATION else 0)
 QUOTA_USED=__QUOTA_USED__; OTHER_RESERVED=__RESERVED__; PLAN_HOURS=__PLAN_HOURS__
 HORIZON_MINUTES=15
+HISTORY_ONLY=__HISTORY_ONLY__
 if QUOTA_USED+OTHER_RESERVED+PLAN_HOURS*BRANCH_COUNT>30:
  raise RuntimeError('official rolling GPU quota plan exceeds 30 hours')
 
@@ -187,16 +189,23 @@ else:
 rejected['conflicting_cumulative_timestamps']+=len(conflicting_timestamps)
 if not historical: raise ValueError('cumulative dataset has no verified matured labels for training')
 
-# Keep the newest fifth of the audited cumulative history out of this round's
-# training set. This is a retrospective time-split evaluation, not a claim that
-# these historical outcomes have never appeared in earlier model rounds.
-historical_ordered=[historical[ts] for ts in sorted(historical)]
-historical_cut=max(1,int(len(historical_ordered)*0.8))
-historical_training=historical_ordered[:historical_cut]
-historical_evaluation=[{**row,'evaluation_role':'historical_retrospective'}
- for row in historical_ordered[historical_cut:]]
-if not historical_evaluation:
- historical_evaluation=[{**historical_ordered[-1],'evaluation_role':'historical_retrospective'}]
+# Use the persisted next-round partition when available. This enlarges this
+# round's historical holdout without relabeling it as fresh future data.
+partition_train=experience/'laya-next-round-training-v1.jsonl'
+partition_holdout=experience/'laya-next-round-holdout-v1.jsonl'
+if HISTORY_ONLY and partition_train.is_file() and partition_holdout.is_file():
+ historical_training=read_jsonl(partition_train)
+ historical_evaluation=read_jsonl(partition_holdout)
+else:
+ # Keep the newest fifth out of training for a retrospective time-split
+ # evaluation; these outcomes may have appeared in earlier model rounds.
+ historical_ordered=[historical[ts] for ts in sorted(historical)]
+ historical_cut=max(1,int(len(historical_ordered)*0.8))
+ historical_training=historical_ordered[:historical_cut]
+ historical_evaluation=[{**row,'evaluation_role':'historical_retrospective'}
+  for row in historical_ordered[historical_cut:]]
+ if not historical_evaluation:
+  historical_evaluation=[{**historical_ordered[-1],'evaluation_role':'historical_retrospective'}]
 historical_eval_start=historical_evaluation[0]['decision_time_unix_ms']
 historical_eval_end=historical_evaluation[-1]['decision_time_unix_ms']
 historical_training_by_time={row['decision_time_unix_ms']:row for row in historical_training
@@ -561,6 +570,25 @@ print(json.dumps({'event':'recursive_round_complete','summary':summary},ensure_a
     }
     for marker, value in values.items():
         source = source.replace(marker, value)
+    source = source.replace("__HISTORY_ONLY__", repr(historical_only))
+    relay_start = source.index("\nbase=input_root(BASE_CAPTURE_REF)")
+    relay_end = source.index("\ntrain_by_time=dict(historical_training_by_time)", relay_start)
+    relay_block = source[relay_start + 1:relay_end]
+    history_only_block = r'''if HISTORY_ONLY:
+ relay_sha='not_read_historical_only'
+ raw_preparation_source='canonical_experience_history_only'
+ raw_cache_hit=False
+ raw_manifest={}; raw_report={}
+ fresh_train=[]; fresh_eval=[]; relay_losses=[]
+ loss_ledger_known=False; relay_loss_source='not_read_historical_only'
+ loss_streams={'usdm-funding-mark':60,'usdm-aggtrades':5}
+ loss_intervals={stream:[] for stream in loss_streams}
+ unbounded_loss_streams=set(); relevant_loss_counts=Counter(); loss_mask_counts=Counter()
+else:
+'''
+    indented_relay = "\n".join(" "+line if line else line
+                                  for line in relay_block.split("\n"))
+    source = source[:relay_start] + "\n" + history_only_block + indented_relay + source[relay_end:]
     return source
 
 
@@ -583,6 +611,8 @@ def main() -> int:
                         help="add a soft-ce depth-2 branch beside the depth-1 controls")
     parser.add_argument("--encoder-unfreeze-ablation", action="store_true",
                         help="compare two soft-ce depth-1 branches differing only by encoder unfreezing")
+    parser.add_argument("--historical-only", action="store_true",
+                        help="run from the existing canonical experience dataset and evaluate its retrospective time split without preparing Relay captures")
     parser.add_argument("--next-feedback-round",
                         help="round ID to publish after this run (defaults to incrementing the prior GPU round)")
     args = parser.parse_args()
@@ -611,7 +641,8 @@ def main() -> int:
         args.experience_manifest_sha256.lower(), args.capture_increment_ref,
         args.relay_manifest_sha256.lower(), args.seed,
         args.quota_used_hours, args.reserved_gpu_hours, args.plan_hours,
-        args.recurrent_depth_ablation,args.encoder_unfreeze_ablation)
+        args.recurrent_depth_ablation,args.encoder_unfreeze_ablation,
+        args.historical_only)
     setup, preparation = source.split("experience=dataset_root(EXPERIENCE_REF)\n", 1)
     preparation = "experience=dataset_root(EXPERIENCE_REF)\n" + preparation
     preparation, summary = preparation.split(
@@ -665,8 +696,10 @@ def main() -> int:
         "code_file":f"{slug}.ipynb","language":"python","kernel_type":"notebook",
         "is_private":True,"enable_gpu":True,"enable_tpu":False,"enable_internet":True,
         "keywords":["laya","gpu","recursive-fine-tuning"],
-        "dataset_sources":[args.dataset_ref,BASE_CAPTURE_DATASET,args.capture_increment_ref],
-        "kernel_sources":["minglinl99/laya-cpu-data-preparation"],
+        "dataset_sources":([args.dataset_ref] if args.historical_only else
+            [args.dataset_ref,BASE_CAPTURE_DATASET,args.capture_increment_ref]),
+        "kernel_sources":([] if args.historical_only else
+            ["minglinl99/laya-cpu-data-preparation"]),
         "competition_sources":[],"model_sources":[],
         "machine_shape":"NvidiaTeslaT4"}
     (target/"kernel-metadata.json").write_text(json.dumps(metadata,indent=2)+"\n")

@@ -109,6 +109,27 @@ for ts,items in groups.items():
  if len(unique)>1: conflicting.add(ts); rejected['conflicting_timestamp_groups']+=1; continue
  canonical_rows[ts]=next(iter(unique.values()))
  identical_duplicate_rows+=len(items)-1
+ordered_history=[canonical_rows[ts] for ts in sorted(canonical_rows)]
+history_cut=max(1,int(len(ordered_history)*0.8))
+holdout_rows=ordered_history[history_cut:]
+if not holdout_rows and ordered_history: holdout_rows=ordered_history[-1:]
+holdout_start=holdout_rows[0]['decision_time_unix_ms'] if holdout_rows else None
+historical_train_rows=[row for row in ordered_history[:history_cut]
+ if holdout_start is not None and row['decision_time_unix_ms']//60_000+15<=holdout_start//60_000]
+if holdout_rows and not historical_train_rows:
+ historical_train_rows=ordered_history[:history_cut]
+reserved_holdout=[]
+fresh_timestamps={row['decision_time_unix_ms'] for row in fresh_round_rows.values()}
+for source in holdout_rows:
+ row=dict(source); ts=row['decision_time_unix_ms']
+ row['evaluation_role']='historical_reserved_for_next_round'
+ row['previously_fresh_forward']=ts in fresh_timestamps
+ reserved_holdout.append(row)
+for name,rows in (
+ ('laya-next-round-training-v1.jsonl',historical_train_rows),
+ ('laya-next-round-holdout-v1.jsonl',reserved_holdout)):
+ with (OUT/name).open('w',encoding='utf-8') as stream:
+  for row in rows: stream.write(canonical(row)+'\n')
 train_path=OUT/'laya-training-history-v1.jsonl'
 with train_path.open('w',encoding='utf-8') as stream:
  for ts in sorted(canonical_rows): stream.write(canonical(canonical_rows[ts])+'\n')
@@ -129,6 +150,15 @@ layout={'schema':'td_market_data_laya_experience_layout','version':1,
  'source_dataset_ref':DATASET_REF,'source_dataset_version':source_manifest.get('dataset_version'),
  'source_manifest_sha256':source_manifest_sha,'training_history_file':'laya-training-history-v1.jsonl',
  'training_history_rows':len(canonical_rows),'training_label_counts':dict(sorted(labels.items())),
+ 'next_round_training_file':'laya-next-round-training-v1.jsonl',
+ 'next_round_training_rows':len(historical_train_rows),
+ 'next_round_holdout_file':'laya-next-round-holdout-v1.jsonl',
+ 'next_round_holdout_rows':len(reserved_holdout),
+ 'next_round_holdout_label_counts':dict(sorted(Counter(row['expected']['target_position'] for row in reserved_holdout).items())),
+ 'next_round_holdout_start_unix_ms':holdout_start,
+ 'next_round_holdout_end_unix_ms':reserved_holdout[-1]['decision_time_unix_ms'] if reserved_holdout else None,
+ 'next_round_holdout_previously_fresh_decisions':sum(1 for row in reserved_holdout if row['previously_fresh_forward']),
+ 'next_round_holdout_role':'historical_reserved; do not describe as new future data',
  'identical_duplicate_rows_collapsed':identical_duplicate_rows,
  'conflicting_timestamp_groups_excluded':len(conflicting),
  'rejected_rows':dict(sorted(rejected.items())),
@@ -177,6 +207,10 @@ publish=subprocess.run([cli,'datasets','version','-p',str(OUT),'-m',
 result={'status':'published' if publish.returncode==0 else 'publish_failed',
  'dataset_ref':DATASET_REF,'source_manifest_sha256':source_manifest_sha,
  'training_history_rows':len(canonical_rows),'training_label_counts':dict(sorted(labels.items())),
+ 'next_round_training_rows':len(historical_train_rows),
+ 'next_round_holdout_rows':len(reserved_holdout),
+ 'next_round_holdout_label_counts':dict(sorted(Counter(row['expected']['target_position'] for row in reserved_holdout).items())),
+ 'next_round_holdout_previously_fresh_decisions':sum(1 for row in reserved_holdout if row['previously_fresh_forward']),
  'fresh_forward_decision_rows':len(fresh_round_rows),
  'historical_retrospective_strategy_rows':len(retrospective_rows),
  'evaluation_strategy_rows':len(round_evaluations),
