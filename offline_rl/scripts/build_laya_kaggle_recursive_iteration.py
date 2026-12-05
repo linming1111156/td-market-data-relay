@@ -37,7 +37,7 @@ def notebook_source(dataset_ref: str, expected_feedback_round: str,
                     plan_hours: float, recurrent_depth_ablation: bool = False,
                     encoder_unfreeze_ablation: bool = False) -> str:
     files = json.dumps(embedded_sources(), separators=(",", ":"))
-    source = r'''import base64, hashlib, json, math, os, shutil, subprocess, sys, time
+    source = r'''import base64, hashlib, json, math, os, random, shutil, subprocess, sys, time
 from collections import Counter
 from pathlib import Path
 
@@ -187,6 +187,20 @@ else:
 rejected['conflicting_cumulative_timestamps']+=len(conflicting_timestamps)
 if not historical: raise ValueError('cumulative dataset has no verified matured labels for training')
 
+# Keep the newest fifth of the audited cumulative history out of this round's
+# training set. This is a retrospective time-split evaluation, not a claim that
+# these historical outcomes have never appeared in earlier model rounds.
+historical_ordered=[historical[ts] for ts in sorted(historical)]
+historical_cut=max(1,int(len(historical_ordered)*0.8))
+historical_training=historical_ordered[:historical_cut]
+historical_evaluation=historical_ordered[historical_cut:]
+if not historical_evaluation:
+ historical_evaluation=historical_ordered[-1:]
+historical_eval_start=historical_evaluation[0]['decision_time_unix_ms']
+historical_eval_end=historical_evaluation[-1]['decision_time_unix_ms']
+historical_training_by_time={row['decision_time_unix_ms']:row for row in historical_training
+ if row['decision_time_unix_ms']//60_000+HORIZON_MINUTES<=historical_eval_start//60_000}
+
 def input_root(ref): return dataset_root(ref)
 base=input_root(BASE_CAPTURE_REF); increment=input_root(INCREMENT_REF)
 relay_manifest_path=increment/'relay-increment-manifest.json'
@@ -209,7 +223,13 @@ for manifest_candidate in INPUT.rglob('manifest.json'):
  try: candidate_manifest=json.loads(manifest_candidate.read_text(encoding='utf-8'))
  except (OSError,ValueError): continue
  candidate_root=manifest_candidate.parent
+ try: candidate_report=json.loads((candidate_root/'report.json').read_text(encoding='utf-8'))
+ except (OSError,ValueError): candidate_report={}
+ candidate_loss_mask=candidate_report.get('relay_loss_gap_mask') or {}
  if (candidate_manifest.get('schema')=='td_market_data_laya_relay_prepared_manifest'
+     and candidate_manifest.get('loss_mask_version')==1
+     and candidate_loss_mask.get('loss_records_known') is True
+     and candidate_loss_mask.get('remote_loss_record_source')=='.relay-losses.jsonl'
      and (candidate_root/'train.jsonl').is_file()
      and (candidate_root/'evaluation.jsonl').is_file()):
   cpu_prepared_candidates.append(candidate_root)
@@ -253,7 +273,54 @@ if raw_preparation_source=='cpu_data_preparation_kernel_output': raw=prepared_ra
 raw_manifest=json.loads((raw/'manifest.json').read_text(encoding='utf-8'))
 raw_report=json.loads((raw/'report.json').read_text(encoding='utf-8'))
 fresh_train=read_jsonl(raw/'train.jsonl'); fresh_eval=read_jsonl(raw/'evaluation.jsonl')
-train_by_time=dict(historical)
+relay_loss_manifest=json.loads((increment/'relay-increment-manifest.json').read_text(encoding='utf-8'))
+relay_losses=relay_loss_manifest.get('remote_loss_records')
+loss_ledger_known=False
+relay_loss_source='relay-increment-manifest.json:remote_loss_records'
+loss_ledger_path=increment/'.relay-losses.jsonl'
+if loss_ledger_path.is_file():
+ relay_loss_source=loss_ledger_path.name
+ try:
+  relay_losses=[json.loads(line) for line in loss_ledger_path.read_text(encoding='utf-8').splitlines() if line.strip()]
+  loss_ledger_known=True
+ except ValueError:
+  relay_losses=[]; loss_ledger_known=False
+if not loss_ledger_known: relay_losses=[]
+loss_streams={'usdm-funding-mark':60,'usdm-aggtrades':5}
+loss_intervals={stream:[] for stream in loss_streams}
+unbounded_loss_streams=set(); relevant_loss_counts=Counter()
+for item in relay_losses:
+ if not isinstance(item,dict) or item.get('symbol')!='BTCUSDT': continue
+ stream=item.get('stream')
+ if stream not in loss_streams: continue
+ relevant_loss_counts[stream]+=1
+ start=item.get('capture_started_at_ns'); stop=item.get('capture_stopped_at_ns')
+ if (not isinstance(start,int) or isinstance(start,bool)
+     or not isinstance(stop,int) or isinstance(stop,bool) or start<0 or stop<start):
+  unbounded_loss_streams.add(stream); continue
+ loss_intervals[stream].append((start//1_000_000,stop//1_000_000))
+def relay_loss_reason(row):
+ ts=row.get('decision_time_unix_ms')
+ if not isinstance(ts,int) or isinstance(ts,bool): return 'invalid_timestamp'
+ if not loss_ledger_known: return 'loss_ledger_unavailable'
+ for stream,lookback_minutes in loss_streams.items():
+  if stream in unbounded_loss_streams: return 'unbounded_'+stream
+  start=ts-lookback_minutes*60_000
+  stop=ts+(HORIZON_MINUTES*60_000 if stream=='usdm-funding-mark' else 0)
+  if any(loss_start<=stop and loss_stop>=start
+         for loss_start,loss_stop in loss_intervals[stream]): return stream
+ return None
+loss_mask_counts=Counter()
+def mask_relay_loss_rows(rows,split):
+ kept=[]
+ for row in rows:
+  reason=relay_loss_reason(row)
+  if reason: loss_mask_counts[f'{split}:{reason}']+=1
+  else: kept.append(row)
+ return kept
+fresh_train=mask_relay_loss_rows(fresh_train,'train')
+fresh_eval=mask_relay_loss_rows(fresh_eval,'evaluation')
+train_by_time=dict(historical_training_by_time)
 fresh_train_added=0; fresh_train_overlap=0
 for row in fresh_train:
  ts=row.get('decision_time_unix_ms')
@@ -266,17 +333,35 @@ for row in fresh_train:
   fresh_train_overlap+=1; continue
  if ts in cumulative_timestamps:
   fresh_train_overlap+=1; continue
+ if ts//60_000+HORIZON_MINUTES>historical_eval_start//60_000:
+  rejected['fresh_train_after_historical_evaluation_boundary']+=1; continue
  train_by_time[ts]=row; fresh_train_added+=1
 train_rows=[train_by_time[ts] for ts in sorted(train_by_time)]
-max_train_ts=max(train_by_time)
+train_labels_before_balance=Counter(row['expected']['target_position'] for row in train_rows)
+minority_support=min(train_labels_before_balance.values()) if train_labels_before_balance else 0
+balance_cap=2*minority_support
+balance_rng=random.Random(SEED)
+balanced_by_label={}
+for label in ('flat','long','short'):
+ label_rows=[row for row in train_rows if row['expected']['target_position']==label]
+ if minority_support and len(label_rows)>balance_cap:
+  label_rows=balance_rng.sample(label_rows,balance_cap)
+ balanced_by_label[label]=label_rows
+train_rows=sorted((row for rows in balanced_by_label.values() for row in rows),
+ key=lambda row:row['decision_time_unix_ms'])
+train_labels_after_balance=Counter(row['expected']['target_position'] for row in train_rows)
+max_train_ts=max(row['decision_time_unix_ms'] for row in train_rows)
 minimum_evaluation_minute=(max_train_ts+59_999)//60_000+HORIZON_MINUTES
-eval_rows=[]; overlap_eval=0; embargoed_eval=0
+eval_rows=list(historical_evaluation); overlap_eval=0; embargoed_eval=0
+historical_latest=max(historical)
 for row in fresh_eval:
  ts=row.get('decision_time_unix_ms')
  if not isinstance(ts,int) or isinstance(ts,bool):
   rejected['fresh_evaluation_invalid_timestamp']+=1; continue
  if ts in cumulative_timestamps or ts in train_by_time:
   overlap_eval+=1; continue
+ if ts//60_000 < (historical_latest+59_999)//60_000+HORIZON_MINUTES:
+  embargoed_eval+=1; continue
  if ts//60_000 < minimum_evaluation_minute:
   embargoed_eval+=1; continue
  eval_rows.append(row)
@@ -296,6 +381,9 @@ label_counts={split:dict(sorted(Counter(row['expected']['target_position'] for r
               for split,rows in (('train',train_rows),('evaluation',eval_rows))}
 report={'schema':'td_market_data_laya_prepare_result','version':1,
  'train_rows':len(train_rows),'evaluation_rows':len(eval_rows),
+ 'training_label_counts_before_balance':dict(sorted(train_labels_before_balance.items())),
+ 'training_label_counts_after_balance':dict(sorted(train_labels_after_balance.items())),
+ 'training_imbalance_policy':'keep all minority-class training rows; deterministically undersample each class above twice the minority support; evaluation distribution is unchanged',
  'train_label_counts':label_counts['train'],'evaluation_label_counts':label_counts['evaluation'],
  'label_horizon_minutes':HORIZON_MINUTES,
  'time_slicing':{'label_horizon_minutes':HORIZON_MINUTES,
@@ -303,6 +391,10 @@ report={'schema':'td_market_data_laya_prepare_result','version':1,
   'first_evaluation_minute_utc':eval_rows[0]['decision_time_unix_ms']//60_000,
   'fresh_relay_evaluation_rows':len(eval_rows)},
  'cumulative_matured_history_rows':len(historical),
+ 'historical_training_rows_before_embargo':len(historical_training),
+ 'historical_time_split_evaluation_rows':len(historical_evaluation),
+ 'historical_evaluation_window_ms':{'start':historical_eval_start,'end':historical_eval_end},
+ 'historical_evaluation_role':'retrospective_time_split; outcomes may have been included in earlier fine-tuning rounds',
  'cumulative_market_context_reconciled_rows':canonical_context_rows,
  'cumulative_duplicate_supervision_rows_collapsed':duplicate_supervision_rows_collapsed,
  'cumulative_training_history_source':training_view_source,
@@ -310,6 +402,14 @@ report={'schema':'td_market_data_laya_prepare_result','version':1,
  'fresh_relay_train_overlap_rows':fresh_train_overlap,
  'fresh_relay_evaluation_overlap_rows':overlap_eval,
  'fresh_relay_evaluation_embargoed_rows':embargoed_eval,
+ 'relay_loss_gap_mask':{'policy':'mask Relay candidates whose required feature or label window intersects a reported early-discard interval; never restore or infer missing records',
+  'remote_loss_records_total':len(relay_losses),'loss_ledger_known':loss_ledger_known,
+  'loss_ledger_source':relay_loss_source,
+  'relevant_loss_records_by_stream':dict(sorted(relevant_loss_counts.items())),
+  'unbounded_loss_streams':sorted(unbounded_loss_streams),
+  'masked_rows_by_split_and_reason':dict(sorted(loss_mask_counts.items())),
+  'cpu_preparation_loss_mask':raw_report.get('relay_loss_gap_mask'),
+  'remaining_relay_candidates':{'train':len(fresh_train),'evaluation':len(fresh_eval)}},
  'raw_relay_preparation_cache_hit':raw_cache_hit,
  'raw_relay_preparation_source':raw_preparation_source,
  'legacy_rows_without_source_record_hash':legacy_missing_source_hash,
@@ -320,7 +420,7 @@ report={'schema':'td_market_data_laya_prepare_result','version':1,
  'rejected_cumulative_rows':dict(sorted(rejected.items())),
  'source_experience_manifest_sha256':manifest_sha,
  'source_relay_manifest_sha256':relay_sha,
- 'heldout_policy':'fresh Relay timestamps strictly after all cumulative and new training timestamps plus the label horizon; predictions never supply labels'}
+ 'heldout_policy':'latest cumulative-history fifth plus fresh Relay timestamps after cumulative history; chronological separation with label-horizon embargo; retrospective history rows are explicitly identified; predictions never supply labels'}
 (prepared/'report.json').write_text(json.dumps(report,ensure_ascii=False,sort_keys=True,indent=2)+'\n')
 prep_manifest={'schema':'td_market_data_laya_relay_prepared_manifest','version':1,
  'report_sha256':sha256(prepared/'report.json'),
@@ -411,6 +511,11 @@ summary={'schema':'td_market_data_laya_recursive_gpu_round','version':1,
  'baseline_report_path':str(WORK/'laya-recursive-gpu-baselines.json'),
  'branches':branches,'seed':SEED,
  'train_rows':len(train_rows),'evaluation_rows':len(eval_rows),
+ 'train_label_counts_before_balance':dict(sorted(train_labels_before_balance.items())),
+ 'train_label_counts_after_balance':dict(sorted(train_labels_after_balance.items())),
+ 'evaluation_label_counts':label_counts['evaluation'],
+ 'relay_loss_gap_mask':report['relay_loss_gap_mask'],
+ 'historical_evaluation_role':report['historical_evaluation_role'],
  'raw_preparation_source':raw_preparation_source,
  'manifest_sha256':sha256(prepared/'manifest.json')}
 summary_path=WORK/'laya-recursive-gpu-round-summary.json'

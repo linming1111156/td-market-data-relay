@@ -20,6 +20,10 @@
 - CPU preparation version 25 的日志明确 `trained: false`，没有送入 GPU 微调。version 26 也只做 CPU 准备和审计，已完成；日志确认使用 v71 规范视图（1,838 条历史行），发现 934 条上下文修正、99 组重复监督折叠、1 条缺失已验证上下文排除。Relay 候选训练集 1,691 行（flat/long/short 为 1,286/203/202），评估候选 426 行，其中 418 行与累计集重叠，剩余 8 条新鲜留出（flat/long/short 为 3/2/3）；新增 271 个训练时间戳。标签重算差异、缺少市场特征、分片内重复时间戳和 overlap 字段差异均为 0。CPU version 26 未训练模型。
 - version 26 的 `train.jsonl`、`evaluation.jsonl`、`report.json` 和 `manifest.json` 可在 CPU notebook 的 Output 中查看，位于 `/kaggle/working/laya-cpu-data-preparation/dataset/`；它们未单独发布成 Kaggle Dataset。
 - 固定 GPU notebook version 38 已保存修正后的 v71 训练入口（GPU 已配置，但使用 `--no-run` 保存，没有分配 GPU 或启动训练）。它继续使用原有 `minglinl99/laya-gpu-finetune`，没有新建 notebook。当前只有 8 条新鲜留出，仍不足以做可信的 GPU 对照。
+- 2026-12-05：固定 CPU 数据准备 notebook version 27 暴露 loss ledger 读取错误：它只检查增量 manifest，而 374 条 early-discard 记录实际存于隐藏文件 `.relay-losses.jsonl`。v27 因账本被误判为不可用而屏蔽全部 1,691/426 行，零行产物作废，未用于训练。已修复入口并在 version 28 重跑：直接读取 Kaggle 内 ledger；共 374 条记录，其中 BTCUSDT 的两个训练流相关记录为 aggtrades 49 条、funding-mark 46 条；155 条训练候选落入 funding-mark 丢失窗口并被遮掩，评估候选 0 条受该 ledger 影响。剩余训练候选 1,536 条（flat/long/short 1,182/184/170），评估候选 426 条（268/59/99）；418 条与累计集重叠，8 条真正新鲜留出（3/2/3）。CPU 输出 manifest SHA-256 `bc7c8d39864e9f48d8b5188fe5c060d9d34a79e3e594ce3438bd012d49203601`，日志明确 `trained: false`。没有回补或推断缺失数据。
+- CPU 准备的 coverage 规则还会排除 sidecar 报告 gap/disconnect 的 archive，以及决策窗口内 mark 覆盖不足、mark return history gap、aggregate trade history gap 的候选；v28 共跳过 aggregate-trade gap 99 条、mark coverage gap 129 条。用户要求的遮掩已覆盖这些候选拒绝规则和 Relay loss ledger。
+- 固定 GPU notebook version 39 已保存到原项目（`--no-run`）。新入口从 1,838 条规范累计历史中按时间留出最新约 20%（368 行），在当前轮训练集上留 15 分钟 label embargo；另追加之后符合时间条件的新鲜 Relay 留出。该 368 行是历史回测样本，明确标为可能在早期轮次被训练过，只能作本轮从基础 checkpoint 开始的回测对照，不能称作全新未来留出。训练段将按标签计数确定性下采样，使任一类别不超过少数类两倍；评估分布不改。v39 仍未运行。
+- 官方 Kaggle GPU 额度查询为 0.00h 已用、30.00h 可用，刷新于 2026-12-12 00:00 UTC。原 GPU notebook session 状态为 `COMPLETE`，尚未启动 v67 微调。用户此前要求由其在网页端打开 session 后再运行；待网页 session 开启并确认后，才能从现有 GPU notebook version 39 启动配对对照。新鲜留出仍只有 8 条，报告中须与历史回测分开。
 - 下一步：每日最多同步一次 Relay 并准备一次；留出不足时只保留结果等待，不启动微调。只有足够新鲜、未重叠的成熟留出到达，才在原 GPU notebook 启动 v67。不复用旧留出、不做 CPU 模型微调。
 - `gpu-recursive-round-v62` 已在固定 GPU notebook `minglinl99/laya-gpu-finetune` version 31 完成，日志确认 CUDA、2 张 Tesla T4 和 3 个分支。准备集 1,596 行，训练器实际使用 1,437 条；冻结留出 355 行。Relay 准备缓存命中，加入 270 条新训练行；重复或冲突行按日志跳过。
 - 分支结果：RLCD depth 1 用 0.057072 GPU 小时，accuracy 0.107、macro-F1 0.0645、费用后 net PnL -10,744.823 bps；soft-ce depth 1 用 0.059032 小时，指标相同；soft-ce depth 2 用 0.107687 小时，accuracy 0.1887、macro-F1 0.1465、费用后 net PnL -9,474.842 bps。depth 1 两支在 355 条留出上都预测为 short；depth 2 指标相对较好，但三个分支费用后 PnL 都为负，不能判为交易效果改善。
@@ -32,8 +36,8 @@
 已确认 v66 的实际 GPU 输入代码存在上下文读取缺陷：Kaggle notebook version 37 直接取嵌套 `source_record`，没有采用后来在 v71 发布的规范训练视图。v70 中 934 条上下文不一致与该代码路径相符，因此这是一个真实的数据入口问题；由于 v66 日志没有留下逐行训练时间戳，受影响训练样本的精确数量及其对指标的影响仍未知。另一个已确认限制是 v66 只有 20 条留出，无法提供稳定效果结论。v66 日志确认 CUDA/T4 实际运行；冻结 encoder 分支与未微调基线同为全预测 `short`、费用后净 PnL +12.13 bps，解冻分支全预测 `flat`、净 PnL 0。更早的 v57–v61 留出多为 2–24 条，v62 的 355 条留出上三个分支费用后 PnL 都为负。
 
 1. **先修训练输入入口，再谈模型结构。**仓库训练入口已经改为优先读 paper-trade v71 的规范训练视图；CPU version 26 先验证 v71 行数、context reconciliation 和新鲜时间切分。后续原 GPU notebook 只在真正满足训练条件时更新，日志必须显示规范视图来源、样本数和标签分布；目前尚未用 GPU 运行验证此修复。
-2. **先确保评估数据能回答问题。**继续按时间切分并留 embargo；等新鲜、成熟、未重叠留出积累到足以比较的规模后，冻结一次切分。在同一留出上记录 always-flat、未微调和微调三种结果及逐类预测、交易数、费用后 PnL、校准指标。当前 8 条新鲜留出仍不足以判断模型效果，也不要重复使用旧留出。Relay 训练候选的 flat 占比约 76%，后续需检查类别不均衡对塌缩预测的影响；不能直接改标签或重采样留出集。
-3. **再做单因素 GPU 对照。**只在上面数据入口和基线可复现后，从原 GPU notebook 跑一个明确假设的微调分支；CUDA/实际 GPU 小时、训练行数、校准行数和预测分布写进结果。若训练后仍退化成单一类别，先查训练目标、类别权重/采样和阈值校准，不继续叠加循环深度或解冻等变量。
+2. **先确保评估数据能回答问题。**按时间切分并留 embargo。在当前 1,838 条规范历史中留出最新约 20% 作为本轮历史回测，可用于扩大 always-flat、未微调与微调的同切分对照；必须标明它可能在早期轮次出现过。真正全新的 Relay 留出仍只有 8 条，后续新鲜验证要继续单独累计，不与历史回测合并解释。指标包括逐类预测、交易数、费用后 PnL 和校准。
+3. **再做单因素 GPU 对照。**数据入口与基线可复现后，从原 GPU notebook 跑受控 GPU 对照；训练段标签失衡已按确定性下采样缓和，留出分布保持原样。记录 CUDA/实际 GPU 小时、训练行数、校准行数、采样前后类别计数及预测分布。若训练后仍退化成单一类别，先查训练目标和校准，不叠加循环深度或解冻变量。
 4. **策略门槛只在训练/校准集确定。**留出只做一次冻结评估；负的费用后 PnL 不升级为策略。成熟真实 outcome 仍可追加到累计数据集，但不能把模型预测当真值。
 5. **当前继续条件。**每日最多同步一次并准备一次；只有新 capture 带来足够的新鲜时间窗才安排 GPU 对照。Relay 没新增 ID 或留出仍过小时，停止该批次并等待，不重复同步、不重复准备、不做 CPU 模型微调。
 

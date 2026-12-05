@@ -28,6 +28,7 @@ def embedded_sources() -> dict[str, str]:
 def make_notebook() -> dict:
     files = json.dumps(embedded_sources(), separators=(",", ":"))
     setup = r'''import base64, hashlib, json, math, os, shutil, subprocess, sys
+from collections import Counter
 from pathlib import Path
 
 FILES=json.loads(__FILES__)
@@ -56,22 +57,60 @@ def sha256(path):
   for block in iter(lambda:f.read(1024*1024),b''): h.update(block)
  return h.hexdigest()
 
+def canonical(value):
+ return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+
+def read_jsonl(path):
+ rows=[]
+ with path.open(encoding='utf-8') as stream:
+  for line_no,line in enumerate(stream,1):
+   if not line.strip(): continue
+   try: rows.append(json.loads(line))
+   except ValueError as error: raise ValueError(f'invalid JSONL {path}:{line_no}') from error
+ return rows
+
 base=dataset_root(BASE_REF); increment=dataset_root(INCREMENT_REF)
 experience=dataset_root(EXPERIENCE_REF)
 relay_manifest=increment/'relay-increment-manifest.json'
+relay_manifest_data=json.loads(relay_manifest.read_text(encoding='utf-8'))
+loss_ledger=increment/'.relay-losses.jsonl'
+relay_loss_ledger_sha256=sha256(loss_ledger) if loss_ledger.is_file() else None
+if loss_ledger.is_file():
+ relay_loss_source=loss_ledger.name
+ relay_losses=[]
+ for line_no,line in enumerate(loss_ledger.read_text(encoding='utf-8').splitlines(),1):
+  if not line.strip(): continue
+  try: relay_losses.append(json.loads(line))
+  except ValueError as error: raise ValueError(f'invalid Relay loss ledger row {line_no}') from error
+ relay_manifest_data['remote_loss_records']=relay_losses
+else:
+ relay_loss_source='relay-increment-manifest.json:remote_loss_records'
 print(json.dumps({'event':'cpu_inputs_ready','base_dataset':BASE_REF,
  'increment_dataset':INCREMENT_REF,'experience_dataset':EXPERIENCE_REF,
- 'relay_manifest_sha256':sha256(relay_manifest)},sort_keys=True),flush=True)
+ 'relay_manifest_sha256':sha256(relay_manifest),
+ 'remote_loss_record_count':len(relay_manifest_data.get('remote_loss_records') or []),
+ 'remote_loss_record_source':relay_loss_source},sort_keys=True),flush=True)
 '''.replace("__FILES__", repr(files))
     prepare = r'''PREP=WORK/'laya-cpu-data-preparation'
 CACHE_KEY={'base_ref':BASE_REF,'increment_ref':INCREMENT_REF,
- 'relay_manifest_sha256':sha256(relay_manifest),'decision_interval_minutes':15,
- 'horizon_minutes':15,'train_fraction':0.8}
+ 'relay_manifest_sha256':sha256(relay_manifest),
+ 'relay_loss_ledger_sha256':relay_loss_ledger_sha256,'decision_interval_minutes':15,
+ 'horizon_minutes':15,'train_fraction':0.8,'loss_mask_version':1}
 marker=PREP/'cache-key.json'
 try: cache_matches=json.loads(marker.read_text())==CACHE_KEY
 except (OSError,ValueError): cache_matches=False
+loss_mask_marker=PREP/'loss-mask.json'
+try:
+ existing_loss_mask=json.loads(loss_mask_marker.read_text())
+ loss_mask_ready=(existing_loss_mask.get('relay_manifest_sha256')==CACHE_KEY['relay_manifest_sha256']
+  and existing_loss_mask.get('relay_loss_ledger_sha256')==CACHE_KEY['relay_loss_ledger_sha256']
+  and (PREP/'dataset'/'train.jsonl').is_file()
+  and existing_loss_mask.get('masked_train_sha256')==sha256(PREP/'dataset'/'train.jsonl')
+  and (PREP/'dataset'/'evaluation.jsonl').is_file()
+  and existing_loss_mask.get('masked_evaluation_sha256')==sha256(PREP/'dataset'/'evaluation.jsonl'))
+except (OSError,ValueError): loss_mask_ready=False
 ready=cache_matches and all((PREP/'dataset'/name).is_file()
- for name in ('train.jsonl','evaluation.jsonl','manifest.json'))
+ for name in ('train.jsonl','evaluation.jsonl','manifest.json')) and loss_mask_ready
 if ready:
  print(json.dumps({'event':'prepare_cache_reused','cache_key':CACHE_KEY},sort_keys=True),flush=True)
 else:
@@ -87,10 +126,99 @@ else:
  marker.write_text(json.dumps(CACHE_KEY,sort_keys=True,indent=2)+'\n')
  print(json.dumps({'event':'cpu_prepare_finished'},sort_keys=True),flush=True)
 '''
-    audit = r'''from collections import Counter
+    mask_gaps = r'''losses=relay_manifest_data.get('remote_loss_records')
+loss_records_known=(relay_loss_source=='.relay-losses.jsonl' and isinstance(losses,list))
+if not loss_records_known: losses=[]
+loss_streams={'usdm-funding-mark':60,'usdm-aggtrades':5}
+loss_intervals={stream:[] for stream in loss_streams}
+unbounded_loss_streams=set()
+loss_record_counts=Counter()
+for item in losses:
+ if not isinstance(item,dict) or item.get('symbol')!='BTCUSDT': continue
+ stream=item.get('stream')
+ if stream not in loss_streams: continue
+ loss_record_counts[stream]+=1
+ start=item.get('capture_started_at_ns'); stop=item.get('capture_stopped_at_ns')
+ if (not isinstance(start,int) or isinstance(start,bool)
+     or not isinstance(stop,int) or isinstance(stop,bool) or start<0 or stop<start):
+  unbounded_loss_streams.add(stream); continue
+ loss_intervals[stream].append((start//1_000_000,stop//1_000_000))
 
-def canonical(value):
- return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+def loss_reason(row):
+ ts=row.get('decision_time_unix_ms')
+ if not isinstance(ts,int) or isinstance(ts,bool): return 'invalid_timestamp'
+ if not loss_records_known: return 'loss_ledger_unavailable'
+ for stream,lookback_minutes in loss_streams.items():
+  if stream in unbounded_loss_streams: return 'unbounded_'+stream
+  start=ts-lookback_minutes*60_000
+  stop=ts+(15*60_000 if stream=='usdm-funding-mark' else 0)
+  if any(loss_start<=stop and loss_stop>=start
+         for loss_start,loss_stop in loss_intervals[stream]):
+   return stream
+ return None
+
+def filter_split(name):
+ path=PREP/'dataset'/f'{name}.jsonl'
+ rows=read_jsonl(path); kept=[]; masked=Counter()
+ for row in rows:
+  reason=loss_reason(row)
+  if reason: masked[reason]+=1
+  else: kept.append(row)
+ payload=''.join(canonical(row)+'\n' for row in kept).encode('utf-8')
+ path.write_bytes(payload)
+ return len(rows),len(kept),dict(sorted(masked.items()))
+
+mask_marker=PREP/'loss-mask.json'
+try: prior=json.loads(mask_marker.read_text())
+except (OSError,ValueError): prior={}
+mask_ready=(prior.get('relay_manifest_sha256')==CACHE_KEY['relay_manifest_sha256']
+ and prior.get('masked_train_sha256')==sha256(PREP/'dataset'/'train.jsonl')
+ and prior.get('masked_evaluation_sha256')==sha256(PREP/'dataset'/'evaluation.jsonl'))
+if mask_ready:
+ print(json.dumps({'event':'loss_gap_mask_reused','masked_train_sha256':prior['masked_train_sha256'],
+  'masked_evaluation_sha256':prior['masked_evaluation_sha256']},sort_keys=True),flush=True)
+else:
+ raw_train_count,train_count,masked_train=filter_split('train')
+ raw_eval_count,eval_count,masked_eval=filter_split('evaluation')
+ report_path=PREP/'prepare-report.json'
+ report=json.loads(report_path.read_text()) if report_path.is_file() else {}
+ report['train_rows']=train_count; report['evaluation_rows']=eval_count
+ report['train_label_counts']=dict(sorted(Counter(
+  (row.get('expected') or {}).get('target_position')
+  for row in read_jsonl(PREP/'dataset'/'train.jsonl')).items()))
+ report['evaluation_label_counts']=dict(sorted(Counter(
+  (row.get('expected') or {}).get('target_position')
+  for row in read_jsonl(PREP/'dataset'/'evaluation.jsonl')).items()))
+ report['relay_loss_gap_mask']={'policy':'mask candidate feature/label windows intersecting reported early-discard intervals; never restore or infer missing records',
+  'relay_manifest_sha256':CACHE_KEY['relay_manifest_sha256'],
+  'relay_loss_ledger_sha256':CACHE_KEY['relay_loss_ledger_sha256'],
+  'remote_loss_record_source':relay_loss_source,
+  'remote_loss_records_total':len(losses),'loss_records_known':loss_records_known,
+  'relevant_loss_records_by_stream':dict(sorted(loss_record_counts.items())),
+  'unbounded_loss_streams':sorted(unbounded_loss_streams),
+  'raw_train_rows':raw_train_count,'masked_train_rows':raw_train_count-train_count,
+  'train_mask_reasons':masked_train,'remaining_train_rows':train_count,
+  'raw_evaluation_rows':raw_eval_count,'masked_evaluation_rows':raw_eval_count-eval_count,
+  'evaluation_mask_reasons':masked_eval,'remaining_evaluation_rows':eval_count}
+ report_path.write_text(json.dumps(report,ensure_ascii=False,sort_keys=True,indent=2)+'\n')
+ (PREP/'dataset'/'report.json').write_text(json.dumps(report,ensure_ascii=False,sort_keys=True,indent=2)+'\n')
+ manifest_path=PREP/'dataset'/'manifest.json'
+ manifest=json.loads(manifest_path.read_text())
+ manifest['report_sha256']=sha256(PREP/'dataset'/'report.json')
+ manifest['train_sha256']=sha256(PREP/'dataset'/'train.jsonl')
+ manifest['evaluation_sha256']=sha256(PREP/'dataset'/'evaluation.jsonl')
+ manifest['loss_mask_version']=1
+ manifest_path.write_text(json.dumps(manifest,sort_keys=True,indent=2)+'\n')
+ prior={'relay_manifest_sha256':CACHE_KEY['relay_manifest_sha256'],
+  'relay_loss_ledger_sha256':CACHE_KEY['relay_loss_ledger_sha256'],
+  'masked_train_sha256':sha256(PREP/'dataset'/'train.jsonl'),
+  'masked_evaluation_sha256':sha256(PREP/'dataset'/'evaluation.jsonl'),
+  'masked_train_rows':raw_train_count-train_count,
+  'masked_evaluation_rows':raw_eval_count-eval_count}
+ mask_marker.write_text(json.dumps(prior,sort_keys=True,indent=2)+'\n')
+ print(json.dumps({'event':'loss_gap_mask_applied',**report['relay_loss_gap_mask']},sort_keys=True),flush=True)
+'''
+    audit = r'''from collections import Counter
 
 def read_jsonl(path):
  rows=[]
@@ -296,7 +424,9 @@ print(json.dumps({'event':'cpu_preparation_summary',**summary},ensure_ascii=Fals
             code("cpu-prep-environment",setup),
             {"cell_type":"markdown","id":"cpu-prep-run-heading","metadata":{},"source":"## 2. 复用缓存或生成训练/评估切分\n"},
             code("cpu-prepare-relay-data",prepare),
-            {"cell_type":"markdown","id":"cpu-prep-summary-heading","metadata":{},"source":"## 3. 汇总行数与输入快照\n"},
+            {"cell_type":"markdown","id":"cpu-loss-mask-heading","metadata":{},"source":"## 3. 将 Relay 明确记录的丢失时段作为缺口遮掩\n"},
+            code("cpu-mask-known-loss-gaps",mask_gaps),
+            {"cell_type":"markdown","id":"cpu-prep-summary-heading","metadata":{},"source":"## 4. 汇总行数与输入快照\n"},
             code("cpu-field-level-data-audit",audit),
             code("cpu-preparation-summary",report)],
         "metadata":{"kernelspec":{"display_name":"Python 3","language":"python","name":"python3"}},
