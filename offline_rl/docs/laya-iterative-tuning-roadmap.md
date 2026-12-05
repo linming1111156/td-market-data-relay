@@ -4,13 +4,13 @@
 
 ## 当前状态（Kaggle 核实于 2026-12-05）
 
-- 最新 GPU 轮 `gpu-recursive-round-v68` 已在固定 notebook `minglinl99/laya-gpu-finetune` version 43 完成；日志确认实际设备为 Tesla T4/CUDA。Kaggle 官方额度最近读取为已用 0.38h、剩余 29.62/30h，刷新时间 2026-12-12 00:00 UTC。该额度读数不用于推断单轮消耗。
-- 累计体验集已按训练与评估用途分区并发布为 version 79（Ready），直接重用 version 78 的现有数据，没有触发 Relay/VPS 同步。规范成熟训练视图有 1,846 行：flat 1,332、long 232、short 282；合并 475 条完全重复时间戳记录，排除 1 条字段不一致记录和 15 条无效/未成熟记录，未发现冲突时间戳组。
-- **下一轮留出已从 8 条扩到 370 条。**新文件 `laya-next-round-holdout-v1.jsonl` 按时间保留累计历史最新 20%，类别 flat/long/short 为 225/56/89；训练文件 `laya-next-round-training-v1.jsonl` 有 1,476 行，切分留有 15 分钟标签窗口隔离。8 个曾经的真正前向决策已包含在这 370 条中，不再另行加算。该分区是历史留出，不能称作新的未来数据；真正未来样本仍需之后的新时间段。`--historical-only` 递归路径已改为读取这两个固定分区，不读取 Relay/VPS。
-- 评估历史另保留独立 ledger，按决策 ID 和策略保存每条结果：1,492 条策略评估记录，其中那 8 个独立前向决策对应 16 条策略结果，另有 1,476 条历史策略结果。下一步先审查标签、收益、成本对齐并在 370 条留出上跑基线，然后再决定 GPU 对照。
-- 数据集入口：训练使用 `laya-training-history-v1.jsonl`；评估使用 `laya-fresh-forward-evaluations-v1.jsonl` 与 `laya-historical-retrospective-evaluations-v1.jsonl`。原始 `paper-trade-decisions.jsonl` 和 `quality-events.jsonl` 也保留，便于追溯。
-- 今天不再同步数据。后续除非用户要求或到达下一次日同步窗口，先直接检查并使用已发布的累计数据；新增同步数据也必须走同一套整理布局，不能绕过规范训练视图。
-- 提交规则：训练仍只更新固定 GPU notebook；`QUEUED` 时监控同一任务，不重复 push、不回退到 CPU 微调。数据整理与统计可以用 Kaggle CPU notebook，不做模型微调，也不消耗 GPU 额度。
+- 最新 GPU 轮 `gpu-recursive-round-v69` 已在固定 notebook `minglinl99/laya-gpu-finetune` version 44 完成；日志确认 Tesla T4/CUDA。两支分别训练 0.047545h 和 0.049189h，合计 0.096734 GPU 小时。官方额度最新读取为已用 0.51h、剩余 29.49/30h，刷新时间 2026-12-12 00:00 UTC。
+- 输入是体验集 version 79，历史分区为 1,476 条训练、370 条留出；训练器最终使用 649 条训练和 72 条校准，留出 370 条。训练类别平衡后为 flat/long/short = 352/176/193，留出为 225/56/89。模型从原始 `convaiinnovations/laya` 基座启动，不接续旧微调 checkpoint。
+- **370 条扩大留出没有显示微调改善。**未微调基线、RLCD 和 soft-ce 都预测全部为 short，准确率 0.2405、balanced accuracy 0.3333、macro-F1 0.1293，费用后净收益均为 -8,581.97 bps（370 笔交易，成本 11,100 bps）。always-flat 基线净收益为 0，accuracy 0.6081、balanced accuracy 0.3333、macro-F1 0.2521。两支微调结果与未微调基线相同，当前应先查为何决策头塌缩为单一类别。
+- GPU 反馈已发布为体验集 version 80（Ready），新增 370 条决策记录，累计 2,707 条（2,692 有效、15 无效）。反馈发布时漏带 370 条固定分区文件；已在 version 81（Ready）重建布局，并同步修正反馈发布器，后续版本保留训练/留出分区。
+- version 81 中完整成熟训练视图仍为 1,846 行：flat 1,332、long 232、short 282。固定留出 370 条，类别 flat/long/short = 225/56/89；之前的 8 条真正前向样本在这 370 条内，不另行加算。它们是历史留出而非新的未来数据。
+- 下一步审查标签、费用目标、类平衡和决策头输出；先改进这些并在同一 370 条留出上建立可复现对照，再决定下一轮 GPU 假设。今天不再同步 VPS。
+- 提交规则：训练仍只更新固定 GPU notebook；`QUEUED` 时监控同一任务，不重复 push、不回退到 CPU 微调。数据整理与统计可以用 Kaggle CPU notebook，不做 CPU 模型微调。
 
 ## 历史运行记录
 

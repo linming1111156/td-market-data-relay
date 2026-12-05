@@ -258,6 +258,111 @@ OUT.mkdir(parents=True,exist_ok=True)
 shutil.copy2(experience/'quality-events.jsonl',OUT/'quality-events.jsonl')
 with (OUT/'paper-trade-decisions.jsonl').open('wb') as stream:
  for row in decisions: stream.write((canonical(row)+'\n').encode('utf-8'))
+# Rebuild the canonical view on every append publication. Keep model evaluation
+# roles as explicit ledgers so retrospective rows can never be counted as fresh.
+training_groups={}; training_rejected=Counter(); evaluation_ledger={}
+fresh_forward_ledger={}; retrospective_ledger={}
+for row in decisions:
+ ts=row.get('decision_time_unix_ms'); source=row.get('source_record')
+ if (row.get('record_type')!='paper_trade_decision' or row.get('record_validity')!='valid'
+     or row.get('outcome_status')!='matured' or not isinstance(ts,int)
+     or isinstance(ts,bool) or not isinstance(source,dict)):
+  training_rejected['not_valid_matured_source_row']+=1; continue
+ label=(source.get('expected') or {}).get('target_position')
+ outcome=source.get('outcome') or {}; forward=outcome.get('forward_mark_return_bps'); cost=outcome.get('round_trip_cost_bps')
+ features=row.get('features'); context=row.get('market_context'); source_state=source.get('state') or {}
+ if (label not in ('flat','long','short') or row.get('source_label')!=label
+     or not isinstance(forward,(int,float)) or not math.isfinite(float(forward))
+     or not isinstance(cost,(int,float)) or not math.isfinite(float(cost))
+     or row.get('forward_mark_return_bps')!=forward or row.get('round_trip_cost_bps')!=cost
+     or not isinstance(features,dict) or not features or source_state.get('market_features')!=features
+     or not isinstance(source.get('questions'),dict) or not isinstance(context,dict)
+     or context.get('schema')!='td_market_data_laya_point_in_time_context_v1'
+     or context.get('context_time_unix_ms')!=ts):
+  training_rejected['invalid_or_unverified_training_fields']+=1; continue
+ source=dict(source); source_state=dict(source_state)
+ source_state['market_context']=context; source_state['market_features']=features; source['state']=source_state
+ training_projection={'timestamp':ts,'features':features,'context':context,
+  'questions':source.get('questions'),'expected':source.get('expected'),
+  'outcome':source.get('outcome'),'available_targets':source_state.get('available_targets')}
+ training_groups.setdefault(ts,[]).append((source,training_projection))
+ for strategy,result in (row.get('strategies') or {}).items():
+  if not isinstance(result,dict): continue
+  role=result.get('evaluation_role')
+  if role not in ('fresh_future','historical_retrospective'): continue
+  ledger_row={'decision_time_unix_ms':ts,'sample_id':row.get('sample_id'),
+   'source_label':label,'forward_mark_return_bps':float(forward),
+   'round_trip_cost_bps':float(cost),'strategy':strategy,'evaluation_role':role,
+   'action':result.get('action'),'estimated_net_return_bps':result.get('estimated_net_return_bps'),
+   'outcome_class':result.get('outcome_class'),'model_rounds':row.get('model_rounds',[])}
+  evaluation_ledger[(ts,strategy)]=ledger_row
+  (fresh_forward_ledger if role=='fresh_future' else retrospective_ledger)[(ts,strategy)]=ledger_row
+canonical_training={}; conflicting_training=set(); duplicate_training_rows=0
+for ts,items in training_groups.items():
+ unique={canonical(projection):source for source,projection in items}
+ if len(unique)>1:
+  conflicting_training.add(ts); training_rejected['conflicting_timestamp_groups']+=1; continue
+ canonical_training[ts]=next(iter(unique.values())); duplicate_training_rows+=len(items)-1
+training_view_path=OUT/'laya-training-history-v1.jsonl'
+with training_view_path.open('wb') as stream:
+ for ts in sorted(canonical_training): stream.write((canonical(canonical_training[ts])+'\n').encode('utf-8'))
+def write_ledger(name,items):
+ path=OUT/name
+ with path.open('wb') as stream:
+  for key in sorted(items): stream.write((canonical(items[key])+'\n').encode('utf-8'))
+ return path
+evaluation_ledger_path=write_ledger('laya-evaluation-history-v1.jsonl',evaluation_ledger)
+fresh_ledger_path=write_ledger('laya-fresh-forward-evaluations-v1.jsonl',fresh_forward_ledger)
+retrospective_ledger_path=write_ledger('laya-historical-retrospective-evaluations-v1.jsonl',retrospective_ledger)
+training_labels=Counter((row.get('expected') or {}).get('target_position') for row in canonical_training.values())
+ordered_history=[canonical_training[ts] for ts in sorted(canonical_training)]
+history_cut=max(1,int(len(ordered_history)*0.8))
+holdout_source=ordered_history[history_cut:]
+if not holdout_source and ordered_history: holdout_source=ordered_history[-1:]
+holdout_start=holdout_source[0]['decision_time_unix_ms'] if holdout_source else None
+next_round_training=[row for row in ordered_history[:history_cut]
+ if holdout_start is not None and row['decision_time_unix_ms']//60_000+15<=holdout_start//60_000]
+if holdout_source and not next_round_training: next_round_training=ordered_history[:history_cut]
+previously_fresh_times={row['decision_time_unix_ms'] for row in fresh_forward_ledger.values()}
+next_round_holdout=[]
+for source in holdout_source:
+ row=dict(source); ts=row['decision_time_unix_ms']
+ row['evaluation_role']='historical_reserved_for_next_round'
+ row['previously_fresh_forward']=ts in previously_fresh_times
+ next_round_holdout.append(row)
+next_round_training_path=OUT/'laya-next-round-training-v1.jsonl'
+with next_round_training_path.open('wb') as stream:
+ for row in next_round_training: stream.write((canonical(row)+'\n').encode('utf-8'))
+next_round_holdout_path=OUT/'laya-next-round-holdout-v1.jsonl'
+with next_round_holdout_path.open('wb') as stream:
+ for row in next_round_holdout: stream.write((canonical(row)+'\n').encode('utf-8'))
+layout_manifest_path=OUT/'laya-experience-layout-manifest.json'
+layout_manifest={'schema':'td_market_data_laya_experience_layout','version':1,
+ 'source_dataset_ref':DATASET_REF,'source_manifest_sha256':experience_manifest_sha256,
+ 'training_history_file':training_view_path.name,'training_history_rows':len(canonical_training),
+ 'training_label_counts':dict(sorted(training_labels.items())),
+ 'next_round_training_file':next_round_training_path.name,
+ 'next_round_training_rows':len(next_round_training),
+ 'next_round_holdout_file':next_round_holdout_path.name,
+ 'next_round_holdout_rows':len(next_round_holdout),
+ 'next_round_holdout_label_counts':dict(sorted(Counter(row['expected']['target_position'] for row in next_round_holdout).items())),
+ 'next_round_holdout_start_unix_ms':holdout_start,
+ 'next_round_holdout_end_unix_ms':next_round_holdout[-1]['decision_time_unix_ms'] if next_round_holdout else None,
+ 'next_round_holdout_previously_fresh_decisions':sum(1 for row in next_round_holdout if row['previously_fresh_forward']),
+ 'next_round_holdout_role':'historical_reserved; do not describe as new future data',
+ 'identical_duplicate_rows_collapsed':duplicate_training_rows,
+ 'conflicting_timestamp_groups_excluded':len(conflicting_training),
+ 'rejected_rows':dict(sorted(training_rejected.items())),
+ 'evaluation_ledger_file':evaluation_ledger_path.name,
+ 'evaluation_strategy_rows':len(evaluation_ledger),
+ 'fresh_forward_file':fresh_ledger_path.name,
+ 'fresh_forward_strategy_rows':len(fresh_forward_ledger),
+ 'historical_retrospective_file':retrospective_ledger_path.name,
+ 'historical_retrospective_strategy_rows':len(retrospective_ledger),
+ 'semantics':{'training_history':'Canonical matured real outcomes; labels are never model predictions.',
+  'fresh_forward':'Only explicitly tagged fresh_future outcomes count as fresh.',
+  'historical_retrospective':'Historical evaluations remain retrospective and are never counted as fresh.'}}
+layout_manifest_path.write_text(json.dumps(layout_manifest,ensure_ascii=False,sort_keys=True,indent=2)+'\n',encoding='utf-8')
 quality_rows=jsonl_rows(experience/'quality-events.jsonl')
 validity=Counter(row.get('record_validity','unknown') for row in decisions)
 market_contexts=[row.get('market_context') for row in decisions]
@@ -288,6 +393,26 @@ counts['funding_rate_available_rows']=funding_rows
 counts['funding_time_available_rows']=funding_time_rows
 counts['trade_flow_available_rows']=trade_flow_rows
 counts['quality_event_records']=len(quality_rows)
+layout_files={}
+for path in (training_view_path,evaluation_ledger_path,fresh_ledger_path,retrospective_ledger_path,
+             next_round_training_path,next_round_holdout_path,layout_manifest_path):
+ layout_files[path.name]={'rows':sum(1 for line in path.open(encoding='utf-8') if line.strip()),'sha256':sha256(path)}
+ manifest['training_view']={'schema':'td_market_data_laya_canonical_training_view','version':1,
+  'file':training_view_path.name,'rows':len(canonical_training),
+  'verified_context_reconciled_rows':sum(1 for ts in training_groups if ts in canonical_training),
+  'duplicate_rows_collapsed':duplicate_training_rows,
+  'conflicting_timestamp_groups_excluded':len(conflicting_training),
+  'rejected_rows':dict(sorted(training_rejected.items())),
+  'label_counts':dict(sorted(training_labels.items()))}
+manifest['evaluation_layout']={'schema':'td_market_data_laya_evaluation_ledgers','version':1,
+ 'evaluation_strategy_rows':len(evaluation_ledger),
+ 'fresh_forward_strategy_rows':len(fresh_forward_ledger),
+ 'historical_retrospective_strategy_rows':len(retrospective_ledger),
+ 'next_round_training_rows':len(next_round_training),
+ 'next_round_holdout_rows':len(next_round_holdout),
+ 'next_round_holdout_previously_fresh_decisions':sum(1 for row in next_round_holdout if row['previously_fresh_forward']),
+ 'semantics':'Only fresh_future role rows count as fresh; historical_retrospective remains historical evidence.'}
+for name,item in layout_files.items(): manifest['files'][name]=item
 manifest['files']['paper-trade-decisions.jsonl']={'rows':len(decisions),
  'sha256':sha256(OUT/'paper-trade-decisions.jsonl')}
 manifest['files']['quality-events.jsonl']={'rows':len(quality_rows),
@@ -326,6 +451,9 @@ result={'schema':'td_market_data_laya_model_feedback_publication_v1',
  'published_experience_round_id':manifest.get('round_id'),
  'model_evaluation_round_id':FEEDBACK_ROUND,
  'new_decision_rows':len(new_decisions),'cumulative_decision_rows':len(decisions),
+ 'next_round_training_rows':len(next_round_training),
+ 'next_round_holdout_rows':len(next_round_holdout),
+ 'next_round_holdout_previously_fresh_decisions':sum(1 for row in next_round_holdout if row['previously_fresh_forward']),
  'cumulative_valid_decisions':validity.get('valid',0),
  'cumulative_invalid_decisions':validity.get('invalid',0),
  'branches':branch_summaries,'gpu_device':gpu_device}
