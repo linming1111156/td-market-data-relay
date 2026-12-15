@@ -443,6 +443,8 @@ def main() -> None:
                         help="local relay archive used to skip existing captures or receive direct archives")
     parser.add_argument("--direct-archive", action="store_true",
                         help="verify remote captures and store them as local zstd archives without hot JSONL files")
+    parser.add_argument("--closed-only", action="store_true",
+                        help="defer Relay index entries that are not explicitly marked closed")
     parser.add_argument("--since-ns", type=int, default=0, help="Only captures modified since this Unix nanosecond time")
     parser.add_argument("--stream", default="", help="Optional stream filter")
     parser.add_argument("--symbol", default="", help="Optional symbol filter")
@@ -488,7 +490,7 @@ def main() -> None:
         if losses:
             print(f"WARNING: relay reports early-discarded captures={len(losses)}; "
                   f"newly recorded={new_losses} in {args.output / '.relay-losses.jsonl'}", flush=True)
-        restored = skipped = 0
+        restored = skipped = deferred_open = 0
         for entry in index["captures"]:
             stream_name = entry.get("stream")
             symbol = entry.get("symbol")
@@ -509,6 +511,10 @@ def main() -> None:
                 raise RuntimeError("relay returned an invalid or unsafe capture manifest")
             if bool(entry["compressed"]) != filename.endswith(".zst"):
                 raise RuntimeError("relay compression flag disagrees with capture path")
+            if args.closed_only and entry.get("closed") is not True:
+                deferred_open += 1
+                print(f"deferred capture not marked closed: {stream_name}/{symbol}/{filename}", flush=True)
+                continue
             raw_filename = filename.removesuffix(".zst")
             if args.direct_archive:
                 archive_target = (args.archive_root / stream_name / symbol
@@ -590,7 +596,7 @@ def main() -> None:
                 print(f"restored {stream_name}/{symbol}/{target.name}", flush=True)
             finally:
                 temp.unlink(missing_ok=True)
-        print(f"sync complete: restored={restored} already_present={skipped}", flush=True)
+        print(f"sync complete: restored={restored} already_present={skipped} deferred_not_closed={deferred_open}", flush=True)
 
     state_path = args.state_file
     cursor = args.since_ns

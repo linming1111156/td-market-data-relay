@@ -140,7 +140,7 @@ try:
   subprocess.run([sys.executable,'-m','pip','install','--disable-pip-version-check','zstandard'],check=True,capture_output=True,text=True)
  env=os.environ.copy(); env['TD_RELAY_API_KEY']=api_key
  command=[sys.executable,str(sync_dir/'sync.py'),'--base-url',BASE_URL,'--output',str(OUT),
-  '--archive-root',str(OUT),'--direct-archive','--since-ns',str(since_ns)]
+  '--archive-root',str(OUT),'--direct-archive','--closed-only','--since-ns',str(since_ns)]
  phase='download-and-verify-archives'
  run=subprocess.run(command,capture_output=True,text=True,env=env)
  if run.returncode:

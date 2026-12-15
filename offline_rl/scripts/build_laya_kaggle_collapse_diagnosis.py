@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a Kaggle CPU-only diagnosis of Laya's all-short output on round v69."""
+"""Build a Kaggle CPU-only diagnosis of Laya's collapsed output for a selected round."""
 from __future__ import annotations
 
 import argparse
@@ -9,11 +9,11 @@ from pathlib import Path
 
 DATASET = "minglinl99/laya-market-paper-trade-experience"
 GPU_KERNEL = "minglinl99/laya-gpu-finetune"
-ROUND = "gpu-recursive-round-v69"
+ROUND = "gpu-recursive-round-v70"
 SLUG = "laya-cpu-collapse-diagnosis-v1"
 
 
-def notebook_source() -> str:
+def notebook_source(round_id: str = ROUND) -> str:
     return r'''import hashlib,json,math,subprocess,sys
 from collections import Counter,defaultdict
 from pathlib import Path
@@ -144,6 +144,18 @@ for key,stat in sorted(feature_numeric.items()):
 source=inspect.getsource(laya_train.finetune)
 relevant=[{'line':i+1,'text':line.strip()} for i,line in enumerate(source.splitlines())
  if any(term in line.lower() for term in ('label','target','weight','loss','class','question','choice','calib'))]
+training_helpers={}
+for name in ('read_data','items_from_rows','train_model','calibration_records'):
+ helper=getattr(laya_train,name,None)
+ if not callable(helper):
+  training_helpers[name]={'available':False}
+  continue
+ helper_source=inspect.getsource(helper)
+ helper_terms=('state','market','feature','question','choice','label','token','target','loss','optimizer','head','grad')
+ training_helpers[name]={'available':True,'module':getattr(helper,'__module__',None),
+  'file':inspect.getsourcefile(helper),'signature':str(inspect.signature(helper)),
+  'relevant_lines':[{'line':i+1,'text':line.strip()} for i,line in enumerate(helper_source.splitlines())
+   if any(term in line.lower() for term in helper_terms)]}
 report={'schema':'td_market_data_laya_collapse_diagnosis','version':1,
  'dataset_ref':DATASET_REF,'round':ROUND,
  'train_rows':len(train),'train_label_counts':dict(sorted(train_counts.items())),
@@ -153,6 +165,7 @@ report={'schema':'td_market_data_laya_collapse_diagnosis','version':1,
  'feature_key_counts':{split:dict(sorted(counts.items())) for split,counts in feature_keys.items()},
  'numeric_training_feature_summary':feature_summary,
  'branch_predictions':branch_summary,'branch_comparison':pairwise,
+ 'laya_train_helpers':training_helpers,
  'laya_train_finetune_source':{'file':inspect.getsourcefile(laya_train.finetune),
   'signature':str(inspect.signature(laya_train.finetune)),'relevant_lines':relevant},
  'interpretation':'Diagnostic only. Historical holdout is kept separate from truly future data; no tuning or training is performed.'}
@@ -163,24 +176,27 @@ print(json.dumps({'report_path':str(out),'train_rows':len(train),'train_label_co
  'label_recompute_mismatches':target_mismatches,'label_recompute_unavailable':unavailable_targets,
  'question_schema_variants':len(question_schemas),'branch_predictions':branch_summary,
  'branch_comparison':pairwise,'feature_summary':feature_summary,
+ 'laya_train_helpers':training_helpers,
  'laya_train_finetune_source':report['laya_train_finetune_source']},
  ensure_ascii=False,sort_keys=True),flush=True)
-'''.replace('__DATASET__', repr(DATASET)).replace('__ROUND__', repr(ROUND))
+'''.replace('__DATASET__', repr(DATASET)).replace('__ROUND__', repr(round_id))
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", required=True, type=Path)
+    parser.add_argument("--round", default=ROUND,
+                        help="model evaluation round ID recorded in the cumulative dataset")
     args = parser.parse_args()
     target = args.output_dir / SLUG
     target.mkdir(parents=True, exist_ok=True)
     notebook = {"cells": [
         {"cell_type": "markdown", "id": "collapse-diagnosis-notes", "metadata": {},
-         "source": "# Laya v69 all-short diagnosis\n\n"
+         "source": f"# Laya {args.round} prediction-collapse diagnosis\n\n"
          "Read the current cumulative Kaggle dataset and summarize mature labels, target alignment, "
          "feature variation, and saved branch probabilities. This notebook performs no model training.\n"},
         {"cell_type": "code", "id": "diagnose-collapse", "execution_count": None,
-         "metadata": {}, "outputs": [], "source": notebook_source()},
+         "metadata": {}, "outputs": [], "source": notebook_source(args.round)},
     ], "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"}},
         "nbformat": 4, "nbformat_minor": 5}
     (target / f"{SLUG}.ipynb").write_text(json.dumps(notebook, ensure_ascii=False, separators=(",", ":")) + "\n")

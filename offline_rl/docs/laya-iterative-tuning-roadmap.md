@@ -9,8 +9,9 @@
 - **解冻 encoder 没有带来交易改善，只把全 short 塌缩变成全 flat。**同一 370 条上，未微调基线与冻结分支均预测全 short，净 PnL 均为 -8,581.97 bps（成本 11,100 bps）；解冻分支预测全 flat，0 笔交易、净 PnL 0，与 always-flat 基线相同。always-flat 与解冻分支 accuracy 均为 0.6081，但 balanced accuracy 都只有 0.3333、macro-F1 都为 0.2521；这只是留出集 flat 占多数，不能算模型学会决策。
 - 该 370 条全部是回顾性历史留出，`fresh_future_evaluation_rows=0`；此前的 8 条真正前向样本已经包含其中，不能再次计入。此轮可用于发现“冻结保持 short、解冻转为 flat”，不能证明前向效果。
 - 结果已记入 Kaggle 累计体验集 version 82（Ready，备注 `Add verified GPU model evaluation gpu-recursive-round-v70`）。v70 为 370 条既有决策补记了模型评估，新增决策行数为 0；累计仍为 2,707 条（2,692 有效、15 无效）。规范训练视图仍为 1,846 条，flat/long/short = 1,332/232/282。
-- **下一步先查全 flat 的来源，再做有新信息的 GPU 试验。**本轮训练报告记有 `choice:3-5` abstention threshold = 1.0；与解冻分支 370/370 全 flat 一起构成检查 flat/abstain 映射的具体线索，但还要逐行核对概率和 answer，当前不把它当成已证实根因。对照原始基座、冻结/解冻分支的逐类分数和预测阈值，检查 Laya 选择头的训练目标；不要继续在同一历史留出上重复训练。下一次效果判断必须把真正新鲜、未重叠的 forward 样本与历史回顾指标分开；在没有新鲜留出时不宣称交易能力改善。
-- 今天没有同步 VPS/Relay，也没有 CPU 模型微调。继续使用原 GPU notebook；QUEUED 时监控同一任务而不重复 push。数据、checkpoint、预测与运行报告留在 Kaggle。
+- **全 flat 不是 abstain/answer 解码另行改写。**Kaggle CPU 诊断 notebook version 4 在 v70 的 370 行逐条核对 action 与概率 argmax，两支均 370/370 一致。冻结支全 short，平均概率 flat/long/short = 0.318378/0.314141/0.367478；解冻支全 flat，平均概率 = 0.474743/0.247275/0.277982。两支 action 全部不同，逐行平均概率绝对差为 0.10424234；但按实际 flat/long/short 标签分组后，各支平均概率仍然接近。训练报告里的 abstention threshold 1.0 不是全 flat 的直接原因；更符合证据的描述是模型整体预测偏置从 short 转向 flat，尚未显示稳定的标签区分。
+- **下一步先审查训练输入到选择头的路径，再决定 GPU 改动。**用 Kaggle 上的 Laya 源码确认 `state.market_features` 如何进入训练 token、`expected.target_position` 如何成为监督目标，并查清 loss 更新了哪些选择头参数。不要继续在同一历史留出上重复训练。下一次效果判断必须把真正新鲜、未重叠的 forward 样本与历史回顾指标分开；在没有新鲜留出时不宣称交易能力改善。
+- 2026-12-15 Relay 同步首跑因 index 中有 `closed=false` 的进行中 capture 而报 `remote capture is not closed`，未发布数据集版本。已修复现有 `sync.py` 路径：Relay notebook 现在只归档 index 明确标记 `closed=true` 的 capture，并记录延期条数；固定同步项目 version 34 正在重跑，尚未发布新数据集版本。没有 CPU 模型微调；训练仍使用原 GPU notebook。
 
 ## 历史运行记录
 
