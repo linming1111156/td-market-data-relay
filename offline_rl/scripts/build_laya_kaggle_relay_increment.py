@@ -106,7 +106,12 @@ try:
  for meta_path in OUT.rglob('*.zst.meta.json'):
   try: old_ids.add(str(json.loads(meta_path.read_text()).get('capture_id','')))
   except (OSError,ValueError): continue
- new_ids={str(item['id']) for item in entries}-old_ids
+ # The index may contain hot files whose capture_stopped footer has not yet
+ # arrived. Keep them in the index snapshot, but only sync and require archives
+ # for explicitly closed captures.
+ closed_entries=[item for item in entries if item.get('closed') is True]
+ deferred_entries=[item for item in entries if item.get('closed') is not True]
+ new_ids={str(item['id']) for item in closed_entries}-old_ids
  ordered_entries=sorted(entries,key=lambda item:int(item.get('modified_at_unix_ns',0)))
  now_ns=datetime.now(timezone.utc).timestamp()*1_000_000_000
  latest_entries=[{'id':item.get('id'),'path':item.get('path'),
@@ -114,12 +119,13 @@ try:
    'age_hours':round((now_ns-int(item['modified_at_unix_ns']))/3_600_000_000_000,2),
    'compressed':item.get('compressed'),'size_bytes':item.get('size_bytes')}
    for item in ordered_entries[-8:] if isinstance(item.get('modified_at_unix_ns'),int)]
- index_audit={'relay_index_entries':len(entries),'cumulative_capture_ids':len(old_ids),
+ index_audit={'relay_index_entries':len(entries),'closed_entries':len(closed_entries),
+  'deferred_not_closed_entries':len(deferred_entries),'cumulative_capture_ids':len(old_ids),
   'new_capture_ids':len(new_ids),'stream_counts':dict(sorted(Counter(str(item.get('stream','unknown')) for item in entries).items())),
   'compressed_entries':sum(1 for item in entries if item.get('compressed') is True),
   'latest_entries':latest_entries}
  status('relay_index_audit',requested_since_utc=SINCE_UTC,**index_audit)
- if not entries:
+ if not closed_entries:
   phase='no-new-captures'
   status('no_new_captures',requested_since_utc=SINCE_UTC,
    **index_audit)
@@ -150,7 +156,7 @@ try:
 
  phase='verify-archive-sidecars'
  archives=[]
- for item in entries:
+ for item in closed_entries:
   capture_id=str(item['id']); path_parts=Path(item['path']).parts; remote_name=path_parts[-1]
   raw_name=remote_name.removesuffix('.zst')
   target=OUT/path_parts[0]/path_parts[1]/(raw_name+'.zst')
@@ -172,6 +178,8 @@ try:
  (OUT/'relay-index-snapshot.json').write_bytes(index_bytes)
  quality={'schema':'td_market_data_relay_increment_quality_v1','version':1,
   'invalid_index_entries':bad,'remote_loss_records':index.get('losses',[]),
+  'deferred_not_closed_captures':[{'capture_id':item['id'],'path':item['path']}
+   for item in deferred_entries],
   'note':'Losses and rejected manifest entries are retained as quality events, not silently dropped.'}
  (OUT/'relay-quality-events.json').write_text(json.dumps(quality,ensure_ascii=False,sort_keys=True,indent=2)+'\n')
  previous_files=sum(1 for p in source_root.rglob('*') if p.is_file())
@@ -180,7 +188,8 @@ try:
   'relay_endpoint_host':'us-relay-1.linair99.de5.net','query_since_utc':SINCE_UTC,
   'relay_index_sha256':hashlib.sha256(index_bytes).hexdigest(),
   'sync_script_sha256':hashlib.sha256(SYNC_SOURCE.encode()).hexdigest(),
-  'counts':{'relay_index_entries':len(entries),'new_capture_ids':len(new_ids),
+  'counts':{'relay_index_entries':len(entries),'closed_entries':len(closed_entries),
+   'deferred_not_closed_entries':len(deferred_entries),'new_capture_ids':len(new_ids),
    'archives_added_or_verified':len(archives),'invalid_manifest_entries':len(bad),
    'remote_loss_records':len(index.get('losses',[])),'input_bytes':total_bytes},
   'new_capture_ids':sorted(new_ids),

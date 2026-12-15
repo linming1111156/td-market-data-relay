@@ -11,7 +11,7 @@
 - 结果已记入 Kaggle 累计体验集 version 82（Ready，备注 `Add verified GPU model evaluation gpu-recursive-round-v70`）。v70 为 370 条既有决策补记了模型评估，新增决策行数为 0；累计仍为 2,707 条（2,692 有效、15 无效）。规范训练视图仍为 1,846 条，flat/long/short = 1,332/232/282。
 - **全 flat 不是 abstain/answer 解码另行改写。**Kaggle CPU 诊断 notebook version 4 在 v70 的 370 行逐条核对 action 与概率 argmax，两支均 370/370 一致。冻结支全 short，平均概率 flat/long/short = 0.318378/0.314141/0.367478；解冻支全 flat，平均概率 = 0.474743/0.247275/0.277982。两支 action 全部不同，逐行平均概率绝对差为 0.10424234；但按实际 flat/long/short 标签分组后，各支平均概率仍然接近。训练报告里的 abstention threshold 1.0 不是全 flat 的直接原因；更符合证据的描述是模型整体预测偏置从 short 转向 flat，尚未显示稳定的标签区分。
 - **下一步先审查训练输入到选择头的路径，再决定 GPU 改动。**用 Kaggle 上的 Laya 源码确认 `state.market_features` 如何进入训练 token、`expected.target_position` 如何成为监督目标，并查清 loss 更新了哪些选择头参数。不要继续在同一历史留出上重复训练。下一次效果判断必须把真正新鲜、未重叠的 forward 样本与历史回顾指标分开；在没有新鲜留出时不宣称交易能力改善。
-- 2026-12-15 Relay 同步首跑因 index 中有 `closed=false` 的进行中 capture 而报 `remote capture is not closed`，未发布数据集版本。已修复现有 `sync.py` 路径：Relay notebook 现在只归档 index 明确标记 `closed=true` 的 capture，并记录延期条数；固定同步项目 version 34 正在重跑，尚未发布新数据集版本。没有 CPU 模型微调；训练仍使用原 GPU notebook。
+- 2026-12-15 Relay version 33 首跑因 index 中有未闭合 capture 而报 `remote capture is not closed`。version 34 已能跳过未闭合项，但随后归档完整性循环仍错误要求所有 index 条目都必须有归档，最终报 capture `32ccc4a616c148358b8cbc9134accdd9` 缺失归档/sidecar；数据集未发布，仍为 version 77。现已同步修正过滤和完整性检查：只要求闭合条目有归档，未闭合条目留在完整 index snapshot 与 quality event 中，并计数延期；将重用固定同步项目再次运行。没有 CPU 模型微调；训练仍使用原 GPU notebook。
 
 ## 历史运行记录
 
