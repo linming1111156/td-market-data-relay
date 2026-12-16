@@ -2,16 +2,16 @@
 
 本页按当前仓库实现描述 GPU 微调路径。实时 kernel 状态和额度会变化；每次启动前都必须查询 Kaggle CLI，不要把文档里的历史额度或运行状态当作实时值。原始 capture、准备数据、checkpoint、预测和完整运行报告保留在 Kaggle。
 
-## 当前状态（Kaggle 核实于 2026-12-06）
+## 当前状态（Kaggle 核实于 2026-12-16）
 
-- `gpu-recursive-round-v70` 已在固定 GPU notebook `minglinl99/laya-gpu-finetune` version 45 完成。Kaggle 输出报告 Tesla T4/CUDA；冻结 encoder 0.044292 GPU 小时、解冻 encoder 0.065366 GPU 小时，合计 0.109658 小时。官方 CLI 当前显示已用 0.64h、剩余 29.36/30h，刷新时间 2026-12-12 00:00 UTC。网页 Active Events 已清空，kernel status 为 COMPLETE。
+- `gpu-recursive-round-v70` 已在固定 GPU notebook `minglinl99/laya-gpu-finetune` version 45 完成。Kaggle 输出报告 Tesla T4/CUDA；冻结 encoder 0.044292 GPU 小时、解冻 encoder 0.065366 小时，合计 0.109658 小时。2026-12-12 查询时官方 CLI 显示已用 0.64h、剩余 29.36/30h，额度于 2026-12-12 00:00 UTC 刷新；这是历史记录，不代表当前额度。该轮网页 Active Events 已清空，kernel status 为 COMPLETE。
 - 本轮从原始 `convaiinnovations/laya` 基座出发，使用体验集 version 81 的成熟历史训练视图：1,846 条规范成熟样本，固定历史留出 370 条。可训练段 1,476 条，类别 flat/long/short = 1,107/176/193；为平衡训练而下采样至 721 条（352/176/193），各支再拆成 649 条训练和 72 条校准。留出类别为 225/56/89。
 - **解冻 encoder 没有带来交易改善，只把全 short 塌缩变成全 flat。**同一 370 条上，未微调基线与冻结分支均预测全 short，净 PnL 均为 -8,581.97 bps（成本 11,100 bps）；解冻分支预测全 flat，0 笔交易、净 PnL 0，与 always-flat 基线相同。always-flat 与解冻分支 accuracy 均为 0.6081，但 balanced accuracy 都只有 0.3333、macro-F1 都为 0.2521；这只是留出集 flat 占多数，不能算模型学会决策。
 - 该 370 条全部是回顾性历史留出，`fresh_future_evaluation_rows=0`；此前的 8 条真正前向样本已经包含其中，不能再次计入。此轮可用于发现“冻结保持 short、解冻转为 flat”，不能证明前向效果。
 - 结果已记入 Kaggle 累计体验集 version 82（Ready，备注 `Add verified GPU model evaluation gpu-recursive-round-v70`）。v70 为 370 条既有决策补记了模型评估，新增决策行数为 0；累计仍为 2,707 条（2,692 有效、15 无效）。规范训练视图仍为 1,846 条，flat/long/short = 1,332/232/282。
 - **全 flat 不是 abstain/answer 解码另行改写。**Kaggle CPU 诊断 notebook version 4 在 v70 的 370 行逐条核对 action 与概率 argmax，两支均 370/370 一致。冻结支全 short，平均概率 flat/long/short = 0.318378/0.314141/0.367478；解冻支全 flat，平均概率 = 0.474743/0.247275/0.277982。两支 action 全部不同，逐行平均概率绝对差为 0.10424234；但按实际 flat/long/short 标签分组后，各支平均概率仍然接近。训练报告里的 abstention threshold 1.0 不是全 flat 的直接原因；更符合证据的描述是模型整体预测偏置从 short 转向 flat，尚未显示稳定的标签区分。
 - **下一步先审查训练输入到选择头的路径，再决定 GPU 改动。**用 Kaggle 上的 Laya 源码确认 `state.market_features` 如何进入训练 token、`expected.target_position` 如何成为监督目标，并查清 loss 更新了哪些选择头参数。不要继续在同一历史留出上重复训练。下一次效果判断必须把真正新鲜、未重叠的 forward 样本与历史回顾指标分开；在没有新鲜留出时不宣称交易能力改善。
-- 2026-12-15 Relay version 33 首跑因 index 中有未闭合 capture 而报 `remote capture is not closed`。version 34 已能跳过未闭合项，但随后归档完整性循环仍错误要求所有 index 条目都必须有归档，最终报 capture `32ccc4a616c148358b8cbc9134accdd9` 缺失归档/sidecar；数据集未发布，仍为 version 77。现已同步修正过滤和完整性检查：只要求闭合条目有归档，未闭合条目留在完整 index snapshot 与 quality event 中，并计数延期；将重用固定同步项目再次运行。没有 CPU 模型微调；训练仍使用原 GPU notebook。
+- 2026-12-16 核对固定 Relay notebook `minglinl99/laya-kaggle-relay-increment-sync-main` version 35：Kaggle 状态 `COMPLETE`，日志 `state=published`，数据集状态 `ready`。本次发布 2,237 个已闭合归档（新增或核验）、新增 789 个 capture ID；累计索引 4,161 个 ID，2,237 条闭合、5 条未闭合延期，0 个无效 manifest 项；保留 2,877 条 remote loss records，不补造缺失数据。同步输入 10,361,666,404 字节，manifest SHA-256 `8a0e1485299ac1155c5e99576df98ad7fb5d3b97bdff347aa2771bac444bd037`。Kaggle `datasets list --mine` 确认数据集于 2026-12-15 10:16:57 UTC 更新且状态 Ready；上一版已核实为 version 77，本次 CLI 未返回具体版本号，因此不推定版本号。失败根因是完整性检查曾要求未闭合 capture 也必须有归档；修复后本次同步通过。没有启动 CPU/GPU 模型微调。
 
 ## 历史运行记录
 
