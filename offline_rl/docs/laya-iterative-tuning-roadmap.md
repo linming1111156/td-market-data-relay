@@ -12,6 +12,7 @@
 - **全 flat 不是 abstain/answer 解码另行改写。**Kaggle CPU 诊断 notebook version 4 在 v70 的 370 行逐条核对 action 与概率 argmax，两支均 370/370 一致。冻结支全 short，平均概率 flat/long/short = 0.318378/0.314141/0.367478；解冻支全 flat，平均概率 = 0.474743/0.247275/0.277982。两支 action 全部不同，逐行平均概率绝对差为 0.10424234；但按实际 flat/long/short 标签分组后，各支平均概率仍然接近。训练报告里的 abstention threshold 1.0 不是全 flat 的直接原因；更符合证据的描述是模型整体预测偏置从 short 转向 flat，尚未显示稳定的标签区分。
 - **下一步先审查训练输入到选择头的路径，再决定 GPU 改动。**用 Kaggle 上的 Laya 源码确认 `state.market_features` 如何进入训练 token、`expected.target_position` 如何成为监督目标，并查清 loss 更新了哪些选择头参数。不要继续在同一历史留出上重复训练。下一次效果判断必须把真正新鲜、未重叠的 forward 样本与历史回顾指标分开；在没有新鲜留出时不宣称交易能力改善。
 - 2026-12-16 核对固定 Relay notebook `minglinl99/laya-kaggle-relay-increment-sync-main` version 35：Kaggle 状态 `COMPLETE`，日志 `state=published`，数据集状态 `ready`。本次发布 2,237 个已闭合归档（新增或核验）、新增 789 个 capture ID；累计索引 4,161 个 ID，2,237 条闭合、5 条未闭合延期，0 个无效 manifest 项；保留 2,877 条 remote loss records，不补造缺失数据。同步输入 10,361,666,404 字节，manifest SHA-256 `8a0e1485299ac1155c5e99576df98ad7fb5d3b97bdff347aa2771bac444bd037`。Kaggle `datasets list --mine` 确认数据集于 2026-12-15 10:16:57 UTC 更新且状态 Ready；上一版已核实为 version 77，本次 CLI 未返回具体版本号，因此不推定版本号。失败根因是完整性检查曾要求未闭合 capture 也必须有归档；修复后本次同步通过。没有启动 CPU/GPU 模型微调。
+- 2026-12-16 固定 CPU 数据准备项目 `minglinl99/laya-cpu-data-preparation` version 34 完成（`gpu_enabled=false`，仅数据处理）。基于最新 Relay 输入生成 1,202 条训练行（flat/long/short = 777/213/212）和 583 条新鲜候选评估行（428/71/84）。评估与累计历史时间戳重叠 0，15 分钟 embargo 排除 0；训练与评估间隔 30 分钟。成熟累计历史规范视图为 1,846 条。评估标签仍偏向 flat（73.4%），这些只是候选样本计数，尚无模型效果结果；本轮没有微调。
 
 ## 历史运行记录
 
