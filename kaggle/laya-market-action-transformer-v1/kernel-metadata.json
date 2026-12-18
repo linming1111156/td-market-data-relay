@@ -8,8 +8,15 @@
   "enable_gpu": true,
   "enable_tpu": false,
   "enable_internet": true,
-  "keywords": ["transformer", "market", "action-model"],
-  "dataset_sources": [],
+  "keywords": [
+    "transformer",
+    "market",
+    "action-model"
+  ],
+  "dataset_sources": [
+    "minglinl99/td-market-vps-captures",
+    "minglinl99/td-market-vps-captures-increment-20261120"
+  ],
   "kernel_sources": [],
   "competition_sources": [],
   "model_sources": [],
