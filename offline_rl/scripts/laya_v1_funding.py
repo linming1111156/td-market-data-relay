@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import math
+import re
 import zstandard as zstd
 from collections import Counter
 from decimal import Decimal, InvalidOperation
@@ -31,30 +32,38 @@ def _finite_number(value: Any, *, positive: bool = False) -> float | None:
     return number
 
 
-def _verified_page(record: dict[str, Any]) -> list[dict[str, Any]] | None:
+def _verified_page(record: dict[str, Any]) -> tuple[list[dict[str, Any]] | None, str | None]:
     if record.get("http_status") != 200:
-        return None
+        return None, "http_status_not_200"
     raw = record.get("raw_response")
     digest = record.get("raw_response_sha256")
     rows = record.get("funding_rows")
     if not isinstance(raw, str) or not isinstance(digest, str) or not isinstance(rows, list):
-        return None
+        return None, "response_fields_missing"
     raw_bytes = raw.encode("utf-8")
     if hashlib.sha256(raw_bytes).hexdigest() != digest:
-        return None
+        return None, "raw_response_hash_mismatch"
     try:
         decoded = json.loads(raw)
     except (TypeError, ValueError):
-        return None
-    if decoded != rows or record.get("record_count") != len(rows):
-        return None
-    return rows
+        return None, "raw_response_invalid_json"
+    if decoded != rows:
+        return None, "response_rows_mismatch"
+    if record.get("record_count") != len(rows):
+        return None, "record_count_mismatch"
+    return rows, None
 
 
 def extract(roots: list[tuple[str, Path]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     by_time: dict[int, dict[str, Any]] = {}
     conflicts: set[int] = set()
     totals: Counter[str] = Counter()
+    record_types: Counter[str] = Counter()
+    error_classes: Counter[str] = Counter()
+    error_categories: Counter[str] = Counter()
+    http_statuses: Counter[str] = Counter()
+    legacy_error_messages: Counter[str] = Counter()
+    page_rejections: Counter[str] = Counter()
     files = 0
     for alias, root in roots:
         for path in sorted(root.rglob("*.jsonl.zst")):
@@ -87,15 +96,35 @@ def extract(roots: list[tuple[str, Path]]) -> tuple[list[dict[str, Any]], dict[s
                                 totals["non_object_records"] += 1
                                 continue
                             kind = record.get("record_type")
+                            record_types[str(kind)] += 1
                             if kind == "funding_api_error":
                                 totals["api_error_records"] += 1
+                                error_message = record.get("error")
+                                error_class = record.get("error_class")
+                                error_category = record.get("error_category")
+                                status = record.get("http_status")
+                                if isinstance(error_message, str):
+                                    legacy_error_messages[error_message[:160]] += 1
+                                    if error_class is None:
+                                        error_class = error_message.split(":", 1)[0]
+                                    if status is None:
+                                        match = re.search(r"HTTP Error (\d{3})\b", error_message)
+                                        if match:
+                                            status = int(match.group(1))
+                                    if error_category is None and status is not None:
+                                        error_category = "legacy_http_response"
+                                error_classes[str(error_class or "<missing>")] += 1
+                                error_categories[str(error_category or "<missing>")] += 1
+                                if status is not None:
+                                    http_statuses[str(status)] += 1
                                 continue
                             if kind != "funding_api_page":
                                 continue
                             totals["api_pages"] += 1
-                            rows = _verified_page(record)
+                            rows, rejection = _verified_page(record)
                             if rows is None:
                                 totals["rejected_api_pages"] += 1
+                                page_rejections[str(rejection)] += 1
                                 continue
                             totals["verified_api_pages"] += 1
                             for row in rows:
@@ -147,6 +176,13 @@ def extract(roots: list[tuple[str, Path]]) -> tuple[list[dict[str, Any]], dict[s
         "missing_data_policy": "missing, malformed, or conflicting settlements are not inferred or backfilled",
         "source_archives_scanned": files,
         "counts": dict(sorted(totals.items())),
+        "record_type_counts": dict(sorted(record_types.items())),
+        "api_error_classes": dict(sorted(error_classes.items())),
+        "api_error_categories": dict(sorted(error_categories.items())),
+        "api_error_http_statuses": dict(sorted(http_statuses.items())),
+        "legacy_api_error_message_variants": len(legacy_error_messages),
+        "legacy_api_error_messages_top20": dict(legacy_error_messages.most_common(20)),
+        "rejected_api_page_reasons": dict(sorted(page_rejections.items())),
         "coverage": {
             "first_settlement_ms": settlements[0]["funding_time_ms"] if settlements else None,
             "last_settlement_ms": settlements[-1]["funding_time_ms"] if settlements else None,

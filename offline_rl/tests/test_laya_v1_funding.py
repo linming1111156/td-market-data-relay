@@ -67,3 +67,17 @@ def test_conflicting_settlement_is_masked_and_missing_mark_is_reported(tmp_path:
     assert manifest["counts"]["conflicting_settlement_rows"] == 1
     assert manifest["counts"]["settlement_conflict_timestamps_masked"] == 1
     assert manifest["counts"]["settlements_missing_mark_price"] == 1
+
+
+def test_legacy_http_error_text_is_classified_without_assuming_all_errors_match(tmp_path: Path) -> None:
+    root = tmp_path / "relay"
+    write_archive(root, "a", [{
+        "record_type": "funding_api_error",
+        "error": "HTTPError: HTTP Error 451: ",
+    }])
+
+    rows, manifest = extract([("base", root)])
+
+    assert rows == []
+    assert manifest["api_error_http_statuses"] == {"451": 1}
+    assert manifest["api_error_categories"] == {"legacy_http_response": 1}

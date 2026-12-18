@@ -6,7 +6,7 @@
 
 - `offline_rl/scripts/laya_v1_market_data.py`：从 base/increment 输入读取 `.jsonl.zst`，只解析已闭合的 1m 行情，将每个归档的处理状态写入 SQLite。新归档才会解压；遇到相同时间戳的冲突 bar 会遮罩该时点。Spot 的断连事件只记数，不转成价格。
 - `offline_rl/scripts/laya_v1_features.py`：从 SQLite 生成完整的 15m/1h/4h 聚合、USDM 多频率特征窗口、逐 token 缺口掩码和 60/20/20 时间切分。缺失值写为 `null` 并附 attention mask；不补价、不插值。Scaler 只用 purging 后的训练样本拟合。
-- `offline_rl/scripts/laya_v1_funding.py`：解析 Relay finalized-funding 归档，只接受原始 API 响应 SHA-256、行内容和记录数一致的结算行；相同记录合并，冲突记录遮罩，缺失 mark price 单独报告。
+- `offline_rl/scripts/laya_v1_funding.py`：解析 Relay finalized-funding 归档，只接受原始 API 响应 SHA-256、行内容和记录数一致的结算行；相同记录合并，冲突记录遮罩，缺失 mark price 单独报告，并兼容旧归档的纯文本 API 错误记录。
 - `offline_rl/scripts/laya_v1_replay.py`：成本和风险控制原语。费用、滑点、已结算 funding、止损距离和日界线均要求调用方显式提供；它尚不是完整 action-value 标签器或回放器。
 - `offline_rl/scripts/build_laya_v1_pipeline_cell.py`：把解析和特征模块嵌入现有 Kaggle V1 notebook 的有序可重跑 cell，不创建新 notebook 项目。
 
@@ -57,6 +57,6 @@ Kaggle notebook version 17 首次运行结果：处理 1,786 个归档得到 53,
 ## 后续顺序
 
 1. 运行这套增量模块，核对实际窗口可用数与各切分数量。
-2. 已加入 Funding 原始页解析片段；下一步在 Kaggle 读出实际结算覆盖和缺口，再将完整结算现金流接入回放。成本沿用现有保守比较协议：每边 taker 手续费 10 bps、滑点 5 bps；日内重置按 UTC。止损距离仍需由只看历史数据的算法冻结；在这项规则和 Funding 覆盖审计完成前，不生成 action-value 目标。
+2. Kaggle V1 version 21 实际扫描 888 个 finalized-funding 归档、217,518 条记录：107,427 条 `funding_api_error`，同数 `gap_detected`，没有任何 `funding_api_page`，因此结算行 0 条、Funding 覆盖为空。version 22 抽查一条旧错误记录，内容为 `HTTPError: HTTP Error 451`；旧归档未保存结构化错误类别，单条样本不足以断言所有错误都是 451。当前 Funding 现金流不能假设为零，也不能生成完整成本后 action-value 目标；应将涉及缺失 Funding 的样本遮罩。成本比较候选沿用已有保守协议：每边 taker 手续费 10 bps、滑点 5 bps；日内重置按 UTC。止损距离仍需由只看历史数据的算法冻结。核对后已恢复完整 V1 分段 notebook，version 24 仅保存源码、未运行。
 3. 实现确定性持仓状态回放，生成 Long/Short/Hold/Close 的 1h 成本后价值目标；先检查 always-flat 和固定方向基线、回撤门槛及成本敏感性。
 4. 前三步通过后，才在同一 V1 notebook 恢复 T4 配置并启动随机初始化监督训练；只用验证段调参，最后评估封存前向集。
