@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 MODULES = (
     ROOT / "offline_rl/scripts/laya_v1_market_data.py",
     ROOT / "offline_rl/scripts/laya_v1_features.py",
+    ROOT / "offline_rl/scripts/laya_v1_funding.py",
 )
 DEFAULT_NOTEBOOK = ROOT / "kaggle/laya-market-action-transformer-v1/laya-market-action-transformer-v1.ipynb"
 DEFAULT_METADATA = ROOT / "kaggle/laya-market-action-transformer-v1/kernel-metadata.json"
@@ -23,7 +24,7 @@ def bootstrap_source() -> str:
         for path in MODULES
     }
     payload_json = json.dumps(payloads, ensure_ascii=True, separators=(",", ":"))
-    return f'''# Step 1/4 — install the versioned parsers and restore the prior Kaggle cache.
+    return f'''# Step 1/5 — install the versioned parsers and restore the prior Kaggle cache.
 import base64, json, shutil
 from pathlib import Path
 
@@ -53,7 +54,7 @@ print(json.dumps({{'event':'laya_v1_modules_ready',
 
 
 def ingest_source() -> str:
-    return '''# Step 2/4 — parse Spot/USDM captures; cached archives are skipped.
+    return '''# Step 2/5 — parse Spot/USDM captures; cached archives are skipped.
 import json, subprocess, sys
 
 roots = [('base', mounted['base']), ('increment', mounted['increment'])]
@@ -74,7 +75,7 @@ print(json.dumps({
 
 
 def feature_source() -> str:
-    return '''# Step 3/4 — rebuild multi-frequency windows and gap masks from the cached bars.
+    return '''# Step 3/5 — rebuild multi-frequency windows and gap masks from the cached bars.
 import json, subprocess, sys
 from pathlib import Path
 
@@ -101,13 +102,15 @@ print(json.dumps({
 
 
 def summary_source() -> str:
-    return '''# Step 4/4 — print a compact status for this incremental pass.
+    return '''# Step 5/5 — print a compact status for this incremental pass.
 import json, sqlite3
 from collections import Counter
 from pathlib import Path
 
 manifest_path = FEATURE_DIR / 'feature_manifest.json'
 manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
+funding_manifest_path = FEATURE_DIR / 'finalized_funding_manifest.json'
+funding_manifest = json.loads(funding_manifest_path.read_text()) if funding_manifest_path.exists() else {}
 with sqlite3.connect(STATE_DB) as db:
     archives = db.execute(
         "SELECT source_alias,status,COUNT(*) FROM archive_state GROUP BY source_alias,status"
@@ -126,9 +129,34 @@ print(json.dumps({
     'incomplete_aggregates_masked':manifest.get('incomplete_aggregates_masked'),
     'splits':manifest.get('splits'),
     'usable_windows_by_valid_fraction':manifest.get('usable_windows_by_valid_fraction'),
+    'finalized_funding':funding_manifest.get('counts'),
+    'funding_coverage':funding_manifest.get('coverage'),
     'manifest':str(manifest_path),
     'labels_or_training':'not produced',
 }, ensure_ascii=False, sort_keys=True), flush=True)
+'''
+
+
+def funding_source() -> str:
+    return '''# Step 4/5 — extract verified finalized settlements; missing rows are not imputed.
+import json, subprocess, sys
+
+subprocess.run([
+    sys.executable, str(SCRIPT_DIR / 'laya_v1_funding.py'),
+    '--root', f'base={mounted["base"]}',
+    '--root', f'increment={mounted["increment"]}',
+    '--output-dir', str(FEATURE_DIR),
+], check=True)
+
+funding_manifest = json.loads((FEATURE_DIR / 'finalized_funding_manifest.json').read_text())
+print(json.dumps({
+    'event':'laya_v1_finalized_funding_cell_complete',
+    'accepted_settlements':funding_manifest['counts'].get('settlements_accepted', 0),
+    'conflicting_settlements_masked':funding_manifest['counts'].get('settlement_conflict_timestamps_masked', 0),
+    'missing_mark_price':funding_manifest['counts'].get('settlements_missing_mark_price', 0),
+    'coverage':funding_manifest['coverage'],
+    'action_values':'not generated yet',
+}, ensure_ascii=False), flush=True)
 '''
 
 
@@ -155,7 +183,7 @@ def main() -> int:
             "cell_type": "markdown", "id": "design-purpose", "metadata": {},
             "source": [
                 "# Laya V1 — 可复用增量数据片段\n", "\n",
-                "先运行“挂载与清点”，再按顺序运行 4 个步骤 cell：准备解析脚本与缓存 → 增量解析 Spot/USDM → 生成缺口遮罩与多频率窗口 → 查看摘要。\n",
+                "先运行“挂载与清点”，再按顺序运行 5 个步骤 cell：准备解析脚本与缓存 → 增量解析 Spot/USDM → 生成缺口遮罩与多频率窗口 → 提取已结算 Funding → 查看摘要。\n",
                 "\n",
                 "后续同步新数据后，仍在此 notebook 更新数据源版本并运行这些 cell。已处理归档由 Kaggle SQLite 缓存跳过；特征窗口和缺口遮罩从更新后的累计 bar 缓存重新生成。数据留在 Kaggle。本 notebook 不生成交易标签，也不启动训练。\n",
             ],
@@ -164,6 +192,7 @@ def main() -> int:
         code_cell("v1-prepare-modules-and-cache", bootstrap_source()),
         code_cell("v1-incremental-spot-usdm-ingest", ingest_source()),
         code_cell("v1-build-features-and-gap-masks", feature_source()),
+        code_cell("v1-extract-finalized-funding", funding_source()),
         code_cell("v1-incremental-pass-summary", summary_source()),
     ]
     args.notebook.write_text(json.dumps(notebook, ensure_ascii=False, indent=1) + "\n",
@@ -174,7 +203,7 @@ def main() -> int:
         metadata.pop("machine_shape", None)
         args.metadata.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
                                  encoding="utf-8")
-    print(f"wrote 4 ordered reusable data cells to {args.notebook}")
+    print(f"wrote 5 ordered reusable data cells to {args.notebook}")
     return 0
 
 

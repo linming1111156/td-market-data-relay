@@ -6,6 +6,7 @@
 
 - `offline_rl/scripts/laya_v1_market_data.py`：从 base/increment 输入读取 `.jsonl.zst`，只解析已闭合的 1m 行情，将每个归档的处理状态写入 SQLite。新归档才会解压；遇到相同时间戳的冲突 bar 会遮罩该时点。Spot 的断连事件只记数，不转成价格。
 - `offline_rl/scripts/laya_v1_features.py`：从 SQLite 生成完整的 15m/1h/4h 聚合、USDM 多频率特征窗口、逐 token 缺口掩码和 60/20/20 时间切分。缺失值写为 `null` 并附 attention mask；不补价、不插值。Scaler 只用 purging 后的训练样本拟合。
+- `offline_rl/scripts/laya_v1_funding.py`：解析 Relay finalized-funding 归档，只接受原始 API 响应 SHA-256、行内容和记录数一致的结算行；相同记录合并，冲突记录遮罩，缺失 mark price 单独报告。
 - `offline_rl/scripts/laya_v1_replay.py`：成本和风险控制原语。费用、滑点、已结算 funding、止损距离和日界线均要求调用方显式提供；它尚不是完整 action-value 标签器或回放器。
 - `offline_rl/scripts/build_laya_v1_pipeline_cell.py`：把解析和特征模块嵌入现有 Kaggle V1 notebook 的有序可重跑 cell，不创建新 notebook 项目。
 
@@ -22,12 +23,13 @@ uvx --from kaggle --with six kaggle kernels logs minglinl99/laya-market-action-t
 
 ### Notebook cell 顺序
 
-先运行 **挂载与清点** cell 确认 base/increment 数据集路径，然后按顺序运行 4 个步骤 cell：
+先运行 **挂载与清点** cell 确认 base/increment 数据集路径，然后按顺序运行 5 个步骤 cell：
 
 1. **准备解析脚本与缓存**：把当前版本模块写入 Kaggle working；若已挂载上轮 SQLite 输出，则恢复缓存。
 2. **Spot/USDM 增量解析**：只解析新归档或大小/修改时间变化的归档。Spot 控制事件只计数，只有有效市场帧才成为价格数据；冲突时间点继续遮罩。
 3. **生成特征和缺口遮罩**：从 SQLite 重建完整聚合、四频率输入、逐 token mask 和按时间切分。
-4. **查看本轮摘要**：汇总 Spot/USDM bar 数、被遮罩缺口、窗口可用数与切分数。
+4. **提取已结算 Funding**：只接收 SHA-256 验证通过的 Binance API 结算行；不补齐丢失结算。
+5. **查看本轮摘要**：汇总 Spot/USDM bar 数、被遮罩缺口、窗口可用数、切分数和 Funding 覆盖。
 
 首次没有 SQLite 缓存时会扫描已挂载的归档。后续同步后，在同一 notebook 更新已挂载的数据集版本，再按顺序运行这些 cell。大小和修改时间未变化的归档会跳过；新增或变化的归档会解析，随后从累计 bar 缓存重建特征和窗口 mask。若在新 Kaggle session 中运行，将上一轮 `laya-v1-market-state.sqlite` 输出挂载到 `/kaggle/input`；未挂载缓存时脚本会从现有输入重建，不会中止。缓存只在当前 Kaggle session 的 `/kaggle/working` 自动保留，跨 session 复用需挂载已保存的上一轮输出。
 
@@ -38,6 +40,8 @@ uvx --from kaggle --with six kaggle kernels logs minglinl99/laya-market-action-t
 - `train_features.jsonl`
 - `validation_features.jsonl`
 - `sealed_forward_features.jsonl`
+- `finalized_funding.jsonl`
+- `finalized_funding_manifest.json`
 
 这些文件可随 Kaggle kernel output 保存，再作为后续 Kaggle 运行的输入挂载；不需要下载到本地。
 
@@ -53,6 +57,6 @@ Kaggle notebook version 17 首次运行结果：处理 1,786 个归档得到 53,
 ## 后续顺序
 
 1. 运行这套增量模块，核对实际窗口可用数与各切分数量。
-2. 审计 finalized funding 原始格式并接入结算现金流；冻结手续费、滑点、止损距离和日内重置时区。
+2. 已加入 Funding 原始页解析片段；下一步在 Kaggle 读出实际结算覆盖和缺口，再将完整结算现金流接入回放。成本沿用现有保守比较协议：每边 taker 手续费 10 bps、滑点 5 bps；日内重置按 UTC。止损距离仍需由只看历史数据的算法冻结；在这项规则和 Funding 覆盖审计完成前，不生成 action-value 目标。
 3. 实现确定性持仓状态回放，生成 Long/Short/Hold/Close 的 1h 成本后价值目标；先检查 always-flat 和固定方向基线、回撤门槛及成本敏感性。
 4. 前三步通过后，才在同一 V1 notebook 恢复 T4 配置并启动随机初始化监督训练；只用验证段调参，最后评估封存前向集。
