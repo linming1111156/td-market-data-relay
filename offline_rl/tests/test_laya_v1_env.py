@@ -105,6 +105,13 @@ class LayaTrainEnvironmentTests(unittest.TestCase):
         self.assertGreater(env.preflight["excluded_window_reasons"][
             "missing_expected_funding_settlement"], 0)
 
+    def test_episode_window_cannot_extend_beyond_train_decision_boundary(self):
+        features = make_features(2)
+        bars, marks = make_market(2)
+        env = env_module.LayaTrainEnv(features, bars, marks, {}, episode_steps=2)
+        self.assertEqual(env.preflight["eligible_windows"], 0)
+        self.assertEqual(env.preflight["excluded_window_reasons"]["would_cross_train_boundary"], 1)
+
     def test_episode_end_closes_at_last_usdm_close_and_charges_exit_cost(self):
         features = make_features(3)
         bars, marks = make_market(3)
@@ -117,6 +124,8 @@ class LayaTrainEnvironmentTests(unittest.TestCase):
         self.assertTrue(terminated)
         self.assertFalse(truncated)
         self.assertTrue(info["terminal_liquidation"])
+        self.assertEqual(info["executed_notional"], 0.0)
+        self.assertGreater(info["terminal_close_notional"], 0.0)
         self.assertAlmostEqual(info["exit_cost"], 0.5 * 1.01 * env_module.SIDE_COST)
         self.assertAlmostEqual(reward, 0.5 * 0.01
                                - 0.5 * 1.01 * env_module.SIDE_COST)

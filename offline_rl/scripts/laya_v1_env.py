@@ -355,12 +355,12 @@ class LayaTrainEnv:
         final_step = feature_index + 1 == self.end_index
         terminated = False
         truncated = False
+        terminal_close_notional = 0.0
         if final_step:
             if self.side:
-                terminal_notional = self.quantity * self.last_execution_price
+                terminal_close_notional = self.quantity * self.last_execution_price
                 terminal_close = self._close(self.last_execution_price, next_timestamp, "episode_end")
                 exit_cost += terminal_close["exit_cost"]
-                executed_notional = max(executed_notional, terminal_notional)
             terminated = True
             next_observation = self._observation(feature_index)
             equity_after = self.balance
@@ -383,6 +383,7 @@ class LayaTrainEnv:
             "stop_exit": audit["stop_exit"], "stop_gap_through": audit["stop_gap_through"],
             "stop_fill_price": audit["stop_fill_price"],
             "terminal_liquidation": final_step,
+            "terminal_close_notional": terminal_close_notional,
             "risk_blocked": executed_action == "HOLD" and proposed_action in ("LONG", "SHORT"),
             "missing_prices_filled": False,
         }

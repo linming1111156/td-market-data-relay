@@ -4,7 +4,7 @@
 
 ## 当前状态（2026-12-19）
 
-- 已完成代码/文档审查与架构设计；新增冻结主干 Actor-Critic/PPO 原语、Train-only Laya 环境、同策略快照多 Agent rollout 收集器及版本/时间计数校验，12 项合成账本/接口检查通过。旧监督模型实现、核心数据格式与 checkpoint 未改；Kaggle version 74 已提交，当前 QUEUED，真实 Train 数据检查尚未产出，未启动参数训练。
+- 已完成代码/文档审查与架构设计；新增冻结主干 Actor-Critic/PPO 原语、Train-only Laya 环境、同策略快照多 Agent rollout 收集器及版本/时间计数校验，13 项合成账本/接口检查通过。旧监督模型实现、核心数据格式与 checkpoint 未改；Kaggle version 74 已提交，当前 QUEUED，真实 Train 数据检查尚未产出，未启动参数训练。
 - 当前执行不使用预测 bps 门槛、负价值 veto、价值头 argmax 或人工按价值头调阈值。杠杆/保证金、单笔风险、日亏损及回撤硬约束继续执行；价值数值只可作诊断，最终上线前再单独审查过滤规则。
 - 原 GPU notebook 已保存新版源码，移除了价值头开仓门槛与独立选动作路径；此次使用 Kaggle CLI `--no-run` 保存，未启动训练或消耗本轮训练额度。该回放现以动作头选合法动作，风险规则独立拦截/约束。
 - 本地 Kaggle notebook 源保留四频率 Transformer、监督动作头/价值头/正价值辅助头与分段回放。最近官方 CLI 查询显示 `minglinl99/laya-market-action-transformer-v1` 为 `COMPLETE`；日志确认 Tesla T4 上的 v70 训练结束，价值头 argmax 分支在 721 个验证决策上全 HOLD。

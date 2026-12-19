@@ -129,7 +129,7 @@ Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rol
 - Funding 在每个 15m transition 的结束边界、下一动作前入账：边界前已持仓则结算；正好在边界开仓不收该次 Funding；若下一动作选择 CLOSE，先结算再平仓，避免漏扣/漏收。
 - 止损按分钟 USDM high/low 触发。穿越止损价时用该分钟 open 作为更差成交价；否则用止损价。缺 USDM/mark 的分钟不模拟、不造价，窗口在采集前剔除。episode 最后持仓使用最后一分钟 USDM close 平仓并收费，不拿 mark close 伪装成交。
 - 每步奖励严格是 `(equity_after - equity_before) / initial_episode_equity`；账户权益按 mark-price 逐分钟更新，已包含费用、Funding、未实现/已实现盈亏。采集器再次核对奖励等于权益增量。
-- 12 项 PPO/rollout/environment 合成检查通过，覆盖 round-trip fee、Funding 边界与符号、缺口遮罩、止损 gap-through、episode 终止平仓和真实环境到 rollout 的接口。Kaggle version 74 运行仍是 `QUEUED`，Quota 28.25h 未变化；目前没有真实数据覆盖计数或 rollout 结果。
+- 13 项 PPO/rollout/environment 合成检查通过，覆盖 round-trip fee、Funding 边界与符号、缺口遮罩、止损 gap-through、Train 边界、episode 终止平仓和真实环境到 rollout 的接口。Kaggle version 74 运行仍是 `QUEUED`，Quota 28.25h 未变化；目前没有真实数据覆盖计数或 rollout 结果。
 - 未定义交易所维持保证金率和强平价。环境限制名义杠杆并在权益不大于零时停止并报错，不伪造强平；此项仍需在正式训练前补齐/明确。该检查仅用随机初始化快照验证输入和账本，不是模型表现基线；PPO optimizer steps 为 0，监督训练和 checkpoint 写入关闭。
 
 ## 文档审查结果
