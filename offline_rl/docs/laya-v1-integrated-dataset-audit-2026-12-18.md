@@ -32,7 +32,18 @@ Action-value labels preserve legal actions by state: flat states have Long/Short
 
 ## Review before training
 
-The data preparation completed, but these results do not justify model training yet. Both directional baselines lose money after assumed costs and breach the 10% soft drawdown limit; short drawdown approaches the 15% hard limit. The stop distance (100 bps) is still a candidate, and minute OHLC cannot resolve intraminute stop ordering. Fixed-direction baselines are diagnostic, not proof of a useful learned policy.
+The data preparation completed, but these results do not justify model training yet. Both directional baselines lose money after assumed costs and breach the 10% soft drawdown limit; short drawdown approaches the 15% hard limit. The stop distance (100 bps) is still a candidate, and minute OHLC cannot verify the actual trigger time or fill quality. Fixed-direction baselines are diagnostic, not proof of a useful learned policy.
+
+## Baseline calculation review (2026-12-19)
+
+Reviewed the sizing, fee/slippage, funding cashflow, stop-fill, minute mark-to-market, compounding, drawdown, and non-overlapping one-hour replay paths in the V1 preparation code. No obvious arithmetic or fee-counting error was found:
+
+- A 0.5% equity risk budget divided by a 1% stop distance sizes 0.5x equity notional (below the 2x cap).
+- 10 bps fee plus 5 bps slippage on each side costs about 15 bps of account equity round trip at this size.
+- A stop loss of 100 bps on 0.5x notional costs 50 bps of account equity before execution costs; the emitted stop-out values near -65 bps (Long -64.925; Short -65.075) match the configured costs.
+- Independently summarized the 721 emitted flat-state validation action values per side: Long mean -18.51 bps, median -22.96 bps, positive 29.7%; Short mean -9.02 bps, median -17.94 bps, positive 35.0%. These 15-minute decisions have overlapping one-hour outcomes, so they are not independent trade observations.
+
+This supports that the weak result is present in the emitted validation values under the selected assumptions, rather than an obvious unit or double-fee bug. It does not prove a general market effect: this is one short validation period, actual fees/slippage were not observed, the stop is still a candidate, and the fixed-direction replay has no per-trade component ledger for an independent full trade-by-trade reproduction. Treat the result as a credible warning that fixed Long/Short lose on this split, not as a final strategy verdict.
 
 The separate historical backfill output is reproducible, but the original V1 notebook has not yet been updated to mount it as a durable versioned input. Kaggle v43 holds the integrated SQLite, features, masks, labels, and report. Before training, review the stop/fill model, preserve source provenance in a published Kaggle input, and rerun the same coverage audit against that frozen input. Keep the remaining missing USDM minute and any Funding-uncovered windows masked.
 
