@@ -89,6 +89,8 @@ def main():
                         help="Disable the opening value gate for an explicit decision-only comparison.")
     parser.add_argument("--entry-positive-probability-gate", type=float, default=None,
                         help="Use the positive-net-value head instead of value regression; require this probability (e.g. 0.5).")
+    parser.add_argument("--action-source", choices=("decision", "value"), default="decision",
+                        help="Select actions from the decision logits or directly from legal value estimates.")
     args = parser.parse_args()
     entry_value_gate_bps = None if args.no_entry_value_gate else args.entry_value_gate_bps
     positive_probability_gate = args.entry_positive_probability_gate
@@ -257,7 +259,10 @@ def main():
             raw_values, decision_logits, positive_logits = raw_values[0], decision_logits[0], positive_logits[0]
             positive_probs = torch.sigmoid(positive_logits)
         raw_action = ACTION_NAMES[int(torch.argmax(decision_logits).item())]
-        chosen_index = max((ACTION_INDEX[a] for a in legal), key=lambda i: decision_logits[i].item())
+        if args.action_source == "value":
+            chosen_index = max((ACTION_INDEX[a] for a in legal), key=lambda i: raw_values[i].item())
+        else:
+            chosen_index = max((ACTION_INDEX[a] for a in legal), key=lambda i: decision_logits[i].item())
         action = ACTION_NAMES[chosen_index]
         value_index = max((ACTION_INDEX[a] for a in legal), key=lambda i: raw_values[i].item())
         value_action = ACTION_NAMES[value_index]
@@ -371,6 +376,7 @@ def main():
                       "fee_bps_each_side": FEE_BPS, "slippage_bps_each_side": SLIPPAGE_BPS,
                       "entry_value_gate_bps": entry_value_gate_bps,
                       "entry_positive_probability_gate": positive_probability_gate,
+                      "action_source": args.action_source,
                       "risk_per_trade": 0.005, "fixed_leverage_cap": 2.0,
                       "daily_loss_limit": 0.02, "drawdown_hard_limit": 0.15,
                       "drawdown_soft_limit": 0.10, "risk_day_timezone": "UTC"},

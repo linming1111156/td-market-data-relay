@@ -31,6 +31,17 @@ def best_legal_action(values: dict[str, float]) -> int:
     return ACTION_INDEX[tied[0]]
 
 
+def pairwise_value_ranking_loss(logits, targets, legal):
+    """Train action logits to preserve every non-tied legal target-value ordering."""
+    target_delta = targets.unsqueeze(2) - targets.unsqueeze(1)
+    logit_delta = logits.unsqueeze(2) - logits.unsqueeze(1)
+    pairs = legal.unsqueeze(2) & legal.unsqueeze(1) & (target_delta.abs() > 1e-8)
+    losses = nn.functional.softplus(-target_delta.sign() * logit_delta)
+    row_counts = pairs.sum(dim=(1, 2))
+    return (losses.masked_fill(~pairs, 0.0).sum(dim=(1, 2)) /
+            row_counts.clamp_min(1).to(losses.dtype))
+
+
 class Rows(Dataset):
     def __init__(self, feature_path: Path, label_path: Path, frequency_mode: str = "all"):
         if frequency_mode not in ("all", *FREQUENCIES):
@@ -360,6 +371,12 @@ def main():
     parser.add_argument("--decision-loss-weight", type=float, default=1.0)
     parser.add_argument("--positive-value-loss-weight", type=float, default=1.0)
     parser.add_argument("--frequency-mode", choices=("all", *FREQUENCIES), default="all")
+    parser.add_argument("--position-balanced-decision-loss", action="store_true",
+                        help="Average decision cross-entropy across FLAT/LONG/SHORT states equally.")
+    parser.add_argument("--decision-value-ranking-loss", action="store_true",
+                        help="Train action logits to rank all legal actions by their generated value targets.")
+    parser.add_argument("--value-ranking-loss-weight", type=float, default=0.0,
+                        help="Add pairwise ranking loss to the action value outputs.")
     args = parser.parse_args()
     if not torch.cuda.is_available():
         raise SystemExit("CUDA is unavailable; this training run requires Kaggle GPU.")
@@ -395,7 +412,7 @@ def main():
     for epoch in range(1, args.epochs + 1):
         model.train()
         value_loss_total = decision_loss_total = positive_loss_total = 0.0
-        value_count = row_count = positive_count = 0
+        value_count = row_count = positive_count = decision_batches = 0
         for x, masks, state, target, legal, best_action, position_side, positive_target, positive_legal, _decision_time_ms in train_loader:
             x, masks, state, target, legal, best_action, position_side, positive_target, positive_legal = (
                 v.to(device, non_blocking=True)
@@ -409,15 +426,27 @@ def main():
                                      torch.ones_like(position_side, dtype=values.dtype))
             weighted_legal = legal * row_weight.unsqueeze(1)
             value_loss = (value_criterion(values, target) * weighted_legal).sum() / weighted_legal.sum().clamp_min(1)
-            decision_loss = decision_criterion(masked_logits, best_action).mean()
+            if args.decision_value_ranking_loss:
+                decision_rows = pairwise_value_ranking_loss(masked_logits, target, legal)
+            else:
+                decision_rows = decision_criterion(masked_logits, best_action)
+            value_ranking_rows = pairwise_value_ranking_loss(values, target, legal)
+            if args.position_balanced_decision_loss:
+                group_losses = [decision_rows[position_side == side].mean()
+                                for side in (-1, 0, 1) if torch.any(position_side == side)]
+                decision_loss = torch.stack(group_losses).mean()
+            else:
+                decision_loss = decision_rows.mean()
             positive_loss = (positive_criterion(positive_logits, positive_target) * positive_legal).sum() / positive_legal.sum().clamp_min(1)
             loss = (value_loss + args.decision_loss_weight * decision_loss +
-                    args.positive_value_loss_weight * positive_loss)
+                    args.positive_value_loss_weight * positive_loss +
+                    args.value_ranking_loss_weight * value_ranking_rows.mean())
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
             value_loss_total += value_loss.item() * float(weighted_legal.sum().item())
-            decision_loss_total += decision_loss.item() * len(best_action)
+            decision_loss_total += decision_loss.item()
+            decision_batches += 1
             positive_loss_total += positive_loss.item() * int(positive_legal.sum().item())
             value_count += float(weighted_legal.sum().item())
             row_count += len(best_action)
@@ -425,7 +454,7 @@ def main():
         metrics = evaluate(model, valid_loader, device)
         row = {"epoch": epoch,
                "train_value_huber_scaled": value_loss_total/max(value_count, 1),
-               "train_decision_cross_entropy": decision_loss_total/max(row_count, 1),
+               "train_decision_cross_entropy": decision_loss_total/max(decision_batches, 1),
                "train_positive_value_bce": positive_loss_total/max(positive_count, 1), **metrics}
         history.append(row)
         print(json.dumps({"event": "action_decision_epoch", **row}, sort_keys=True), flush=True)
@@ -465,6 +494,11 @@ def main():
               "train_nonflat_legal_value_count": nonflat_legal_count,
               "train_positive_value_class_counts": train_sign_counts,
               "positive_value_loss_weight": args.positive_value_loss_weight,
+              "decision_loss_mode": "+".join(mode for enabled, mode in (
+                  (args.position_balanced_decision_loss, "equal_mean_across_FLAT_LONG_SHORT_groups"),
+                  (args.decision_value_ranking_loss, "pairwise_generated_value_ranking")) if enabled)
+                  or "row_mean",
+              "value_ranking_loss_weight": args.value_ranking_loss_weight,
               "checkpoint_selection": "lowest validation flat positive-value Brier score at natural class prevalence; decision match breaks ties",
               "state_conditioned_majority_baseline_match_rate": base_accuracy,
               "majority_baseline_target_counts": base_counts,
