@@ -126,7 +126,15 @@ class ActionDecisionNet(nn.Module):
         pooled = (encoded * weights).sum(dim=1) / weights.sum(dim=1).clamp_min(1.0)
         state = self.state_projection(portfolio)
         hidden = torch.cat((pooled, state), dim=1)
-        return self.value_head(hidden), self.decision_head(hidden)
+        values = self.value_head(hidden)
+        # In a flat state, HOLD means remaining in cash. Its generated label is
+        # exactly 0 bps, so encode this known baseline instead of learning it.
+        flat = portfolio[:, 0] == 0
+        hold = torch.where(flat, torch.zeros_like(values[:, ACTION_INDEX["HOLD"]]),
+                           values[:, ACTION_INDEX["HOLD"]])
+        values = torch.cat((values[:, :ACTION_INDEX["HOLD"]], hold.unsqueeze(1),
+                            values[:, ACTION_INDEX["HOLD"] + 1:]), dim=1)
+        return values, self.decision_head(hidden)
 
 
 def majority_baseline(best_actions, position_sides):
@@ -148,6 +156,8 @@ def evaluate(model, loader, device):
     decision_value_counts = Counter()
     regret_by_pos = defaultdict(list)
     margin_by_pos = defaultdict(list)
+    value_predictions = defaultdict(list)
+    value_targets = defaultdict(list)
     with torch.no_grad():
         for x, masks, state, target, legal, best_action, position_side in loader:
             x, masks, state, target, legal, best_action, position_side = (
@@ -161,9 +171,9 @@ def evaluate(model, loader, device):
             value_pred = values.masked_fill(~legal, -1e9).argmax(dim=1)
             decision_correct += int((pred == best_action).sum().item())
             examples += len(best_action)
-            for p, y, yh, vpred, qrow, lrow, lmask in zip(
+            for p, y, yh, vpred, qrow, trow, lrow, lmask in zip(
                     position_side.cpu().tolist(), best_action.cpu().tolist(), pred.cpu().tolist(),
-                    value_pred.cpu().tolist(), values.cpu().tolist(), logits.cpu().tolist(),
+                    value_pred.cpu().tolist(), values.cpu().tolist(), target.cpu().tolist(), logits.cpu().tolist(),
                     legal.cpu().tolist(), strict=True):
                 pname = POSITION_NAMES[int(p)]
                 pred_actions[f"{pname}:{ACTION_NAMES[yh]}"] += 1
@@ -172,6 +182,11 @@ def evaluate(model, loader, device):
                 pred_by_pos[int(p)][int(yh)] += 1
                 correct_by_pos[int(p)] += int(y == yh)
                 decision_value_counts[f"{pname}:{ACTION_NAMES[yh]}:{ACTION_NAMES[vpred]}"] += 1
+                for index, is_legal in enumerate(lmask):
+                    if is_legal:
+                        key = (int(p), index)
+                        value_predictions[key].append(float(qrow[index]) * 100.0)
+                        value_targets[key].append(float(trow[index]) * 100.0)
                 if yh != vpred:
                     regret_by_pos[int(p)].append(max(0.0, (qrow[vpred]-qrow[yh])*100.0))
                 legal_logits = [lrow[i] for i, is_legal in enumerate(lmask) if is_legal]
@@ -190,12 +205,29 @@ def evaluate(model, loader, device):
             "mean_decision_logit_margin": sum(margin_by_pos[side])/max(len(margin_by_pos[side]),1),
             "target_actions": {ACTION_NAMES[a]: n for a, n in targets.items()},
             "predicted_actions": {ACTION_NAMES[a]: n for a, n in pred_by_pos[side].items()}}
+    value_calibration = {}
+    for (side, action), predictions in value_predictions.items():
+        targets = value_targets[(side, action)]
+        differences = [p - t for p, t in zip(predictions, targets, strict=True)]
+        value_calibration.setdefault(POSITION_NAMES[side], {})[ACTION_NAMES[action]] = {
+            "examples": len(predictions),
+            "mean_predicted_bps": sum(predictions) / len(predictions),
+            "mean_target_bps": sum(targets) / len(targets),
+            "mean_bias_bps": sum(differences) / len(differences),
+            "mae_bps": sum(abs(d) for d in differences) / len(differences),
+        }
+    flat_entries = value_calibration.get("FLAT", {})
+    flat_open_count = sum(flat_entries.get(a, {}).get("examples", 0) for a in ("LONG", "SHORT"))
+    flat_open_mae = (sum(flat_entries[a]["mae_bps"] * flat_entries[a]["examples"]
+                         for a in ("LONG", "SHORT") if a in flat_entries) / max(flat_open_count, 1))
     return {"legal_action_mae_bps": mae_sum / max(value_count, 1),
             "zero_value_baseline_mae_bps": zero_sum / max(value_count, 1),
             "decision_match_rate": decision_correct / max(examples, 1),
             "predicted_actions": dict(pred_actions), "target_best_actions": dict(target_actions),
             "decision_vs_value_action_counts": dict(decision_value_counts),
             "position_action_counts": position_accuracy,
+            "value_calibration_by_position_and_action": value_calibration,
+            "flat_open_value_mae_bps": flat_open_mae,
             "examples": examples, "legal_values": value_count}
 
 
@@ -232,27 +264,37 @@ def main():
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
     value_criterion = nn.SmoothL1Loss(reduction="none", beta=0.1)
     decision_criterion = nn.CrossEntropyLoss(reduction="none")
-    best_accuracy, best_mae, best_epoch, stale = -1.0, math.inf, 0, 0
+    flat_legal_count = sum(int(mask.sum()) for mask, side in zip(train.legal, train.position_sides, strict=True)
+                           if side == 0)
+    nonflat_legal_count = sum(int(mask.sum()) for mask, side in zip(train.legal, train.position_sides, strict=True)
+                              if side != 0)
+    flat_value_loss_weight = nonflat_legal_count / max(flat_legal_count, 1)
+    best_flat_open_mae, best_accuracy, best_epoch, stale = math.inf, -1.0, 0, 0
     history = []
     for epoch in range(1, args.epochs + 1):
         model.train()
         value_loss_total = decision_loss_total = 0.0
         value_count = row_count = 0
-        for x, masks, state, target, legal, best_action, _position_side in train_loader:
-            x, masks, state, target, legal, best_action = (
-                v.to(device, non_blocking=True) for v in (x, masks, state, target, legal, best_action))
+        for x, masks, state, target, legal, best_action, position_side in train_loader:
+            x, masks, state, target, legal, best_action, position_side = (
+                v.to(device, non_blocking=True)
+                for v in (x, masks, state, target, legal, best_action, position_side))
             optimizer.zero_grad(set_to_none=True)
             values, logits = model(x, masks, state)
             masked_logits = logits.masked_fill(~legal, -1e9)
-            value_loss = (value_criterion(values, target) * legal).sum() / legal.sum().clamp_min(1)
+            row_weight = torch.where(position_side == 0,
+                                     torch.full_like(position_side, flat_value_loss_weight, dtype=values.dtype),
+                                     torch.ones_like(position_side, dtype=values.dtype))
+            weighted_legal = legal * row_weight.unsqueeze(1)
+            value_loss = (value_criterion(values, target) * weighted_legal).sum() / weighted_legal.sum().clamp_min(1)
             decision_loss = decision_criterion(masked_logits, best_action).mean()
             loss = value_loss + args.decision_loss_weight * decision_loss
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
-            value_loss_total += value_loss.item() * int(legal.sum().item())
+            value_loss_total += value_loss.item() * float(weighted_legal.sum().item())
             decision_loss_total += decision_loss.item() * len(best_action)
-            value_count += int(legal.sum().item())
+            value_count += float(weighted_legal.sum().item())
             row_count += len(best_action)
         metrics = evaluate(model, valid_loader, device)
         row = {"epoch": epoch,
@@ -260,10 +302,11 @@ def main():
                "train_decision_cross_entropy": decision_loss_total/max(row_count, 1), **metrics}
         history.append(row)
         print(json.dumps({"event": "action_decision_epoch", **row}, sort_keys=True), flush=True)
-        if (metrics["decision_match_rate"] > best_accuracy or
-                (metrics["decision_match_rate"] == best_accuracy and metrics["legal_action_mae_bps"] < best_mae)):
+        if (metrics["flat_open_value_mae_bps"] < best_flat_open_mae or
+                (metrics["flat_open_value_mae_bps"] == best_flat_open_mae and
+                 metrics["decision_match_rate"] > best_accuracy)):
+            best_flat_open_mae = metrics["flat_open_value_mae_bps"]
             best_accuracy = metrics["decision_match_rate"]
-            best_mae = metrics["legal_action_mae_bps"]
             best_epoch, stale = epoch, 0
             torch.save({"state_dict": model.state_dict(), "epoch": epoch,
                         "parameter_count": parameter_count, "seed": 20261219}, args.output_dir/"model.pt")
@@ -275,13 +318,18 @@ def main():
     model.load_state_dict(checkpoint["state_dict"])
     best_metrics = evaluate(model, valid_loader, device)
     base_accuracy, base_counts = majority_baseline(valid.best_actions, valid.position_sides)
-    report = {"schema": "laya_v1_action_value_plus_decision_head_v1", "seed": 20261219,
+    report = {"schema": "laya_v1_action_value_plus_decision_head_v3_flat_value_balance", "seed": 20261219,
               "device": torch.cuda.get_device_name(0), "parameter_count": parameter_count,
               "train_state_rows": len(train), "validation_state_rows": len(valid),
               "train_unique_decision_times": len(train.decision_times),
               "validation_unique_decision_times": len(valid.decision_times),
               "best_epoch": best_epoch, "epochs_run": len(history),
               "best_validation": best_metrics,
+              "flat_state_hold_value_anchor_bps": 0.0,
+              "flat_value_loss_weight": flat_value_loss_weight,
+              "train_flat_legal_value_count": flat_legal_count,
+              "train_nonflat_legal_value_count": nonflat_legal_count,
+              "checkpoint_selection": "lowest flat-state LONG/SHORT value MAE; decision match breaks ties",
               "state_conditioned_majority_baseline_match_rate": base_accuracy,
               "majority_baseline_target_counts": base_counts,
               "history": history, "decision_target": "highest rule-generated legal action value; HOLD wins ties",
