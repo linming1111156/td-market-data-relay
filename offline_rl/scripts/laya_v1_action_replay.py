@@ -87,8 +87,11 @@ def main():
                         help="Require the selected opening action to exceed HOLD by this predicted net-value edge (default: 0 bps).")
     parser.add_argument("--no-entry-value-gate", action="store_true",
                         help="Disable the opening value gate for an explicit decision-only comparison.")
+    parser.add_argument("--entry-positive-probability-gate", type=float, default=None,
+                        help="Use the positive-net-value head instead of value regression; require this probability (e.g. 0.5).")
     args = parser.parse_args()
     entry_value_gate_bps = None if args.no_entry_value_gate else args.entry_value_gate_bps
+    positive_probability_gate = args.entry_positive_probability_gate
     if not torch.cuda.is_available():
         raise SystemExit("CUDA is unavailable; this model replay requires Kaggle GPU.")
     if args.output_dir.exists():
@@ -126,6 +129,7 @@ def main():
     entry_predicted_value_bps = 0.0
     entry_value_edge_bps = 0.0
     entry_decision_margin = 0.0
+    entry_positive_probability = 0.0
     stopped = False
     next_funding_index = 0
     counts = Counter()
@@ -144,7 +148,8 @@ def main():
 
     def close_position(price: float, timestamp: int, reason: str):
         nonlocal equity, side, entry_price, quantity, entry_cost, funding_cash, entry_ms, stopped
-        nonlocal entry_equity, entry_decision_action, entry_predicted_value_bps, entry_value_edge_bps, entry_decision_margin
+        nonlocal entry_equity, entry_decision_action, entry_predicted_value_bps, entry_value_edge_bps
+        nonlocal entry_decision_margin, entry_positive_probability
         if side == 0:
             return
         gross = side * quantity * (price - entry_price)
@@ -157,6 +162,7 @@ def main():
             "entry_predicted_value_bps": entry_predicted_value_bps,
             "entry_value_edge_vs_hold_bps": entry_value_edge_bps,
             "entry_decision_logit_margin": entry_decision_margin,
+            "entry_positive_value_probability": entry_positive_probability,
             "realized_net_bps_of_equity_at_entry": trade_net / max(entry_equity, 1e-8) * 10_000.0,
         })
         transitions[f"{('LONG' if side > 0 else 'SHORT')}_to_FLAT:{reason}"] += 1
@@ -166,6 +172,7 @@ def main():
         entry_equity = equity
         entry_decision_action = None
         entry_predicted_value_bps = entry_value_edge_bps = entry_decision_margin = 0.0
+        entry_positive_probability = 0.0
         stopped = reason == "stop_100bps"
 
     def mark_equity(price: float):
@@ -246,8 +253,9 @@ def main():
             legal = ["HOLD", "CLOSE"]
         state_tensor = torch.tensor([portfolio], dtype=torch.float32, device=device)
         with torch.no_grad():
-            raw_values, decision_logits = model(x.to(device), mask.to(device), state_tensor)
-            raw_values, decision_logits = raw_values[0], decision_logits[0]
+            raw_values, decision_logits, positive_logits = model(x.to(device), mask.to(device), state_tensor)
+            raw_values, decision_logits, positive_logits = raw_values[0], decision_logits[0], positive_logits[0]
+            positive_probs = torch.sigmoid(positive_logits)
         raw_action = ACTION_NAMES[int(torch.argmax(decision_logits).item())]
         chosen_index = max((ACTION_INDEX[a] for a in legal), key=lambda i: decision_logits[i].item())
         action = ACTION_NAMES[chosen_index]
@@ -273,18 +281,30 @@ def main():
             proposal = {"action": action, "value_head_action": value_action,
                         "value_head_selected_action_bps": selected_value_bps,
                         "value_head_edge_vs_hold_bps": value_edge_vs_hold,
+                        "positive_value_probability": float(positive_probs[0 if action == "LONG" else 1].item()),
                         "decision_logit_margin": decision_margin,
                         "decision_and_value_heads_agree": action == value_action,
-                        "value_gate_threshold_bps": entry_value_gate_bps}
-            value_gate_blocked = (entry_value_gate_bps is not None and
+                        "value_gate_threshold_bps": entry_value_gate_bps,
+                        "positive_probability_gate_threshold": positive_probability_gate,
+                        "gate_mode": "positive_value_classifier" if positive_probability_gate is not None else
+                                     ("value_edge_over_hold" if entry_value_gate_bps is not None else "disabled")}
+            action_positive_probability = proposal["positive_value_probability"]
+            sign_gate_blocked = (positive_probability_gate is not None and
+                                 action_positive_probability <= positive_probability_gate)
+            value_gate_blocked = (positive_probability_gate is None and entry_value_gate_bps is not None and
                                   value_edge_vs_hold <= entry_value_gate_bps)
-            if value_gate_blocked:
-                entry_proposals.append({**proposal, "value_gate_blocked": True,
+            if value_gate_blocked or sign_gate_blocked:
+                entry_proposals.append({**proposal, "value_gate_blocked": value_gate_blocked,
+                                        "positive_value_gate_blocked": sign_gate_blocked,
                                         "risk_blocked": False, "executed": False})
-                counts["value_gate_blocked_open_proposals"] += 1
+                if value_gate_blocked:
+                    counts["value_gate_blocked_open_proposals"] += 1
+                if sign_gate_blocked:
+                    counts["positive_value_gate_blocked_open_proposals"] += 1
                 action = "HOLD"
             elif not rstate.may_open_new_position:
                 entry_proposals.append({**proposal, "value_gate_blocked": False,
+                                        "positive_value_gate_blocked": False,
                                         "risk_blocked": True, "executed": False})
                 counts["risk_blocked_open_proposals"] += 1
                 if rstate.daily_loss_fraction >= spec.daily_loss_limit_fraction:
@@ -294,6 +314,7 @@ def main():
                 action = "HOLD"
             else:
                 entry_proposals.append({**proposal, "value_gate_blocked": False,
+                                        "positive_value_gate_blocked": False,
                                         "risk_blocked": False, "executed": True})
                 side = 1 if action == "LONG" else -1
                 amount = risk.size_position_notional(rstate, STOP_BPS, spec)
@@ -304,6 +325,7 @@ def main():
                 entry_predicted_value_bps = selected_value_bps
                 entry_value_edge_bps = value_edge_vs_hold
                 entry_decision_margin = decision_margin
+                entry_positive_probability = action_positive_probability
                 entry_cost = amount * SIDE_COST
                 funding_cash = 0.0
                 transitions[f"FLAT_to_{action}"] += 1
@@ -322,6 +344,8 @@ def main():
                      "legal_actions": legal,
                      "predicted_values_bps": {name: round(float(raw_values[i].item()*100.0), 6)
                                                for i, name in enumerate(ACTION_NAMES)},
+                     "positive_net_value_probabilities": {"LONG": round(float(positive_probs[0].item()), 6),
+                                                           "SHORT": round(float(positive_probs[1].item()), 6)},
                      "decision_logits": {name: round(float(decision_logits[i].item()), 6)
                                          for i, name in enumerate(ACTION_NAMES)},
                      "equity_after_action": round(mark_equity(mark_price), 10),
@@ -346,6 +370,7 @@ def main():
         "execution": {"decision_interval_minutes": 15, "stop_loss_bps": STOP_BPS,
                       "fee_bps_each_side": FEE_BPS, "slippage_bps_each_side": SLIPPAGE_BPS,
                       "entry_value_gate_bps": entry_value_gate_bps,
+                      "entry_positive_probability_gate": positive_probability_gate,
                       "risk_per_trade": 0.005, "fixed_leverage_cap": 2.0,
                       "daily_loss_limit": 0.02, "drawdown_hard_limit": 0.15,
                       "drawdown_soft_limit": 0.10, "risk_day_timezone": "UTC"},
@@ -361,7 +386,10 @@ def main():
         "entry_value_diagnostics": {"proposals": len(entry_proposals),
                                     "executed": sum(x["executed"] for x in entry_proposals),
                                     "value_gate_blocked": sum(x["value_gate_blocked"] for x in entry_proposals),
+                                    "positive_value_gate_blocked": sum(x["positive_value_gate_blocked"] for x in entry_proposals),
                                     "risk_blocked": sum(x["risk_blocked"] for x in entry_proposals),
+                                    "positive_value_probability": numeric_summary(
+                                        [x["positive_value_probability"] for x in entry_proposals]),
                                     "predicted_value_edge_vs_hold_bps": numeric_summary(
                                         [x["value_head_edge_vs_hold_bps"] for x in entry_proposals]),
                                     "executed_entry_value_edge_vs_hold_bps": numeric_summary(

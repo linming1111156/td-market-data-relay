@@ -39,6 +39,7 @@ class Rows(Dataset):
                 features[row["decision_time_ms"]] = row
         self.x, self.masks, self.states = [], [], []
         self.targets, self.legal, self.best_actions, self.position_sides = [], [], [], []
+        self.positive_targets, self.positive_legal = [], []
         self.decision_times = set()
         for line in label_path.open():
             label = json.loads(line)
@@ -77,13 +78,23 @@ class Rows(Dataset):
                     raise ValueError("non-finite model input or target")
                 if not masks.any() or not legal.any():
                     continue
+                position_side = int(state.get("position_side", 0))
+                positive_target = np.zeros(2, dtype=np.float32)
+                positive_legal = np.zeros(2, dtype=np.bool_)
+                if position_side == 0:
+                    for action_i, action in enumerate(("LONG", "SHORT")):
+                        if action in values:
+                            positive_target[action_i] = float(float(values[action]) > 0.0)
+                            positive_legal[action_i] = True
                 self.x.append(x)
                 self.masks.append(masks)
                 self.states.append(portfolio)
                 self.targets.append(target)
                 self.legal.append(legal)
                 self.best_actions.append(best_legal_action(values))
-                self.position_sides.append(int(state.get("position_side", 0)))
+                self.position_sides.append(position_side)
+                self.positive_targets.append(positive_target)
+                self.positive_legal.append(positive_legal)
         if not self.x:
             raise ValueError(f"no usable rows from {feature_path} / {label_path}")
 
@@ -94,7 +105,9 @@ class Rows(Dataset):
         return (torch.from_numpy(self.x[index]), torch.from_numpy(self.masks[index]),
                 torch.from_numpy(self.states[index]), torch.from_numpy(self.targets[index]),
                 torch.from_numpy(self.legal[index]), torch.tensor(self.best_actions[index]),
-                torch.tensor(self.position_sides[index]))
+                torch.tensor(self.position_sides[index]),
+                torch.from_numpy(self.positive_targets[index]),
+                torch.from_numpy(self.positive_legal[index]))
 
 
 class ActionDecisionNet(nn.Module):
@@ -115,6 +128,9 @@ class ActionDecisionNet(nn.Module):
         self.decision_head = nn.Sequential(
             nn.Linear(joined, width), nn.GELU(), nn.Dropout(0.1), nn.Linear(width, 4),
         )
+        self.positive_value_head = nn.Sequential(
+            nn.Linear(joined, width), nn.GELU(), nn.Dropout(0.1), nn.Linear(width, 2),
+        )
 
     def forward(self, x, masks, portfolio):
         batch = x.shape[0]
@@ -134,7 +150,7 @@ class ActionDecisionNet(nn.Module):
                            values[:, ACTION_INDEX["HOLD"]])
         values = torch.cat((values[:, :ACTION_INDEX["HOLD"]], hold.unsqueeze(1),
                             values[:, ACTION_INDEX["HOLD"] + 1:]), dim=1)
-        return values, self.decision_head(hidden)
+        return values, self.decision_head(hidden), self.positive_value_head(hidden)
 
 
 def majority_baseline(best_actions, position_sides):
@@ -148,27 +164,73 @@ def majority_baseline(best_actions, position_sides):
     }
 
 
+def binary_rank_metrics(observations):
+    positives = sum(label for _, label in observations)
+    negatives = len(observations) - positives
+    prevalence = positives / max(len(observations), 1)
+    base_brier = prevalence * (1.0 - prevalence)
+    if not positives or not negatives:
+        return {"roc_auc": None, "average_precision": None, "base_rate_average_precision": prevalence,
+                "positive_prevalence": prevalence, "base_rate_brier": base_brier}
+    ordered = sorted(observations, key=lambda row: row[0])
+    positive_rank_sum = 0.0
+    index = 0
+    while index < len(ordered):
+        end = index + 1
+        while end < len(ordered) and ordered[end][0] == ordered[index][0]:
+            end += 1
+        average_rank = ((index + 1) + end) / 2.0
+        positive_rank_sum += average_rank * sum(label for _, label in ordered[index:end])
+        index = end
+    auc = (positive_rank_sum - positives * (positives + 1) / 2.0) / (positives * negatives)
+    descending = sorted(observations, key=lambda row: row[0], reverse=True)
+    true_positive = seen = 0
+    average_precision = 0.0
+    index = 0
+    while index < len(descending):
+        end = index + 1
+        while end < len(descending) and descending[end][0] == descending[index][0]:
+            end += 1
+        group_positive = sum(label for _, label in descending[index:end])
+        true_positive += group_positive
+        seen += end - index
+        average_precision += (group_positive / positives) * (true_positive / seen)
+        index = end
+    return {"roc_auc": auc, "average_precision": average_precision,
+            "base_rate_average_precision": prevalence, "positive_prevalence": prevalence,
+            "base_rate_brier": base_brier}
+
+
 def evaluate(model, loader, device):
     model.eval()
     mae_sum = value_count = zero_sum = decision_correct = examples = 0
     pred_actions, target_actions, pred_by_pos, target_by_pos = Counter(), Counter(), defaultdict(Counter), defaultdict(Counter)
     correct_by_pos = Counter()
     decision_value_counts = Counter()
+    sign_counts = {name: Counter() for name in ("LONG", "SHORT")}
+    sign_observations = {name: [] for name in ("LONG", "SHORT")}
+    sign_brier_sum = sign_bce_sum = sign_count = 0.0
     regret_by_pos = defaultdict(list)
     margin_by_pos = defaultdict(list)
     value_predictions = defaultdict(list)
     value_targets = defaultdict(list)
     with torch.no_grad():
-        for x, masks, state, target, legal, best_action, position_side in loader:
-            x, masks, state, target, legal, best_action, position_side = (
-                v.to(device) for v in (x, masks, state, target, legal, best_action, position_side))
-            values, logits = model(x, masks, state)
+        for x, masks, state, target, legal, best_action, position_side, positive_target, positive_legal in loader:
+            x, masks, state, target, legal, best_action, position_side, positive_target, positive_legal = (
+                v.to(device) for v in (x, masks, state, target, legal, best_action, position_side,
+                                       positive_target, positive_legal))
+            values, logits, positive_logits = model(x, masks, state)
             mae_sum += ((values - target).abs() * 100.0).masked_select(legal).sum().item()
             value_count += int(legal.sum().item())
             zero_sum += (target.abs() * 100.0).masked_select(legal).sum().item()
             masked_logits = logits.masked_fill(~legal, -1e9)
             pred = masked_logits.argmax(dim=1)
             value_pred = values.masked_fill(~legal, -1e9).argmax(dim=1)
+            positive_probs = torch.sigmoid(positive_logits)
+            sign_brier_sum += (((positive_probs - positive_target) ** 2) * positive_legal).sum().item()
+            sign_bce_sum += (nn.functional.binary_cross_entropy_with_logits(
+                positive_logits, positive_target, reduction="none") * positive_legal).sum().item()
+            sign_count += int(positive_legal.sum().item())
             decision_correct += int((pred == best_action).sum().item())
             examples += len(best_action)
             for p, y, yh, vpred, qrow, trow, lrow, lmask in zip(
@@ -192,6 +254,18 @@ def evaluate(model, loader, device):
                 legal_logits = [lrow[i] for i, is_legal in enumerate(lmask) if is_legal]
                 legal_logits.sort(reverse=True)
                 margin_by_pos[int(p)].append(legal_logits[0]-legal_logits[1] if len(legal_logits)>1 else 0.0)
+            for probs, labels, active in zip(positive_probs.cpu().tolist(), positive_target.cpu().tolist(),
+                                             positive_legal.cpu().tolist(), strict=True):
+                for index, enabled in enumerate(active):
+                    if enabled:
+                        counts = sign_counts[("LONG", "SHORT")[index]]
+                        actual = int(labels[index] >= 0.5)
+                        predicted = int(probs[index] >= 0.5)
+                        counts["examples"] += 1
+                        counts["positive_labels"] += actual
+                        counts["predicted_positive"] += predicted
+                        counts["true_positive"] += int(actual and predicted)
+                        sign_observations[("LONG", "SHORT")[index]].append((float(probs[index]), actual))
     position_accuracy = {}
     for side, targets in target_by_pos.items():
         total = sum(targets.values())
@@ -220,6 +294,15 @@ def evaluate(model, loader, device):
     flat_open_count = sum(flat_entries.get(a, {}).get("examples", 0) for a in ("LONG", "SHORT"))
     flat_open_mae = (sum(flat_entries[a]["mae_bps"] * flat_entries[a]["examples"]
                          for a in ("LONG", "SHORT") if a in flat_entries) / max(flat_open_count, 1))
+    positive_metrics = {}
+    for action, counts in sign_counts.items():
+        positive_metrics[action] = {
+            **dict(counts),
+            "precision_at_0_5": counts["true_positive"] / max(counts["predicted_positive"], 1),
+            "recall_at_0_5": counts["true_positive"] / max(counts["positive_labels"], 1),
+            "positive_label_rate": counts["positive_labels"] / max(counts["examples"], 1),
+            **binary_rank_metrics(sign_observations[action]),
+        }
     return {"legal_action_mae_bps": mae_sum / max(value_count, 1),
             "zero_value_baseline_mae_bps": zero_sum / max(value_count, 1),
             "decision_match_rate": decision_correct / max(examples, 1),
@@ -228,6 +311,10 @@ def evaluate(model, loader, device):
             "position_action_counts": position_accuracy,
             "value_calibration_by_position_and_action": value_calibration,
             "flat_open_value_mae_bps": flat_open_mae,
+            "positive_value_brier": sign_brier_sum / max(sign_count, 1),
+            "positive_value_bce": sign_bce_sum / max(sign_count, 1),
+            "positive_value_examples": int(sign_count),
+            "positive_value_classification_at_0_5": positive_metrics,
             "examples": examples, "legal_values": value_count}
 
 
@@ -240,6 +327,7 @@ def main():
     parser.add_argument("--patience", type=int, default=7)
     parser.add_argument("--batch-size", type=int, default=256)
     parser.add_argument("--decision-loss-weight", type=float, default=1.0)
+    parser.add_argument("--positive-value-loss-weight", type=float, default=1.0)
     args = parser.parse_args()
     if not torch.cuda.is_available():
         raise SystemExit("CUDA is unavailable; this training run requires Kaggle GPU.")
@@ -264,23 +352,25 @@ def main():
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
     value_criterion = nn.SmoothL1Loss(reduction="none", beta=0.1)
     decision_criterion = nn.CrossEntropyLoss(reduction="none")
+    positive_criterion = nn.BCEWithLogitsLoss(reduction="none")
     flat_legal_count = sum(int(mask.sum()) for mask, side in zip(train.legal, train.position_sides, strict=True)
                            if side == 0)
     nonflat_legal_count = sum(int(mask.sum()) for mask, side in zip(train.legal, train.position_sides, strict=True)
                               if side != 0)
     flat_value_loss_weight = nonflat_legal_count / max(flat_legal_count, 1)
-    best_flat_open_mae, best_accuracy, best_epoch, stale = math.inf, -1.0, 0, 0
+    best_positive_brier, best_accuracy, best_epoch, stale = math.inf, -1.0, 0, 0
     history = []
     for epoch in range(1, args.epochs + 1):
         model.train()
-        value_loss_total = decision_loss_total = 0.0
-        value_count = row_count = 0
-        for x, masks, state, target, legal, best_action, position_side in train_loader:
-            x, masks, state, target, legal, best_action, position_side = (
+        value_loss_total = decision_loss_total = positive_loss_total = 0.0
+        value_count = row_count = positive_count = 0
+        for x, masks, state, target, legal, best_action, position_side, positive_target, positive_legal in train_loader:
+            x, masks, state, target, legal, best_action, position_side, positive_target, positive_legal = (
                 v.to(device, non_blocking=True)
-                for v in (x, masks, state, target, legal, best_action, position_side))
+                for v in (x, masks, state, target, legal, best_action, position_side,
+                          positive_target, positive_legal))
             optimizer.zero_grad(set_to_none=True)
-            values, logits = model(x, masks, state)
+            values, logits, positive_logits = model(x, masks, state)
             masked_logits = logits.masked_fill(~legal, -1e9)
             row_weight = torch.where(position_side == 0,
                                      torch.full_like(position_side, flat_value_loss_weight, dtype=values.dtype),
@@ -288,24 +378,29 @@ def main():
             weighted_legal = legal * row_weight.unsqueeze(1)
             value_loss = (value_criterion(values, target) * weighted_legal).sum() / weighted_legal.sum().clamp_min(1)
             decision_loss = decision_criterion(masked_logits, best_action).mean()
-            loss = value_loss + args.decision_loss_weight * decision_loss
+            positive_loss = (positive_criterion(positive_logits, positive_target) * positive_legal).sum() / positive_legal.sum().clamp_min(1)
+            loss = (value_loss + args.decision_loss_weight * decision_loss +
+                    args.positive_value_loss_weight * positive_loss)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
             value_loss_total += value_loss.item() * float(weighted_legal.sum().item())
             decision_loss_total += decision_loss.item() * len(best_action)
+            positive_loss_total += positive_loss.item() * int(positive_legal.sum().item())
             value_count += float(weighted_legal.sum().item())
             row_count += len(best_action)
+            positive_count += int(positive_legal.sum().item())
         metrics = evaluate(model, valid_loader, device)
         row = {"epoch": epoch,
                "train_value_huber_scaled": value_loss_total/max(value_count, 1),
-               "train_decision_cross_entropy": decision_loss_total/max(row_count, 1), **metrics}
+               "train_decision_cross_entropy": decision_loss_total/max(row_count, 1),
+               "train_positive_value_bce": positive_loss_total/max(positive_count, 1), **metrics}
         history.append(row)
         print(json.dumps({"event": "action_decision_epoch", **row}, sort_keys=True), flush=True)
-        if (metrics["flat_open_value_mae_bps"] < best_flat_open_mae or
-                (metrics["flat_open_value_mae_bps"] == best_flat_open_mae and
+        if (metrics["positive_value_brier"] < best_positive_brier or
+                (metrics["positive_value_brier"] == best_positive_brier and
                  metrics["decision_match_rate"] > best_accuracy)):
-            best_flat_open_mae = metrics["flat_open_value_mae_bps"]
+            best_positive_brier = metrics["positive_value_brier"]
             best_accuracy = metrics["decision_match_rate"]
             best_epoch, stale = epoch, 0
             torch.save({"state_dict": model.state_dict(), "epoch": epoch,
@@ -318,7 +413,13 @@ def main():
     model.load_state_dict(checkpoint["state_dict"])
     best_metrics = evaluate(model, valid_loader, device)
     base_accuracy, base_counts = majority_baseline(valid.best_actions, valid.position_sides)
-    report = {"schema": "laya_v1_action_value_plus_decision_head_v3_flat_value_balance", "seed": 20261219,
+    train_sign_counts = {}
+    for index, action in enumerate(("LONG", "SHORT")):
+        labels = [int(target[index] >= 0.5) for target, mask in
+                  zip(train.positive_targets, train.positive_legal, strict=True) if mask[index]]
+        train_sign_counts[action] = {"examples": len(labels), "positive": sum(labels),
+                                     "negative": len(labels) - sum(labels)}
+    report = {"schema": "laya_v1_action_value_plus_decision_and_positive_value_head_v1", "seed": 20261219,
               "device": torch.cuda.get_device_name(0), "parameter_count": parameter_count,
               "train_state_rows": len(train), "validation_state_rows": len(valid),
               "train_unique_decision_times": len(train.decision_times),
@@ -329,14 +430,16 @@ def main():
               "flat_value_loss_weight": flat_value_loss_weight,
               "train_flat_legal_value_count": flat_legal_count,
               "train_nonflat_legal_value_count": nonflat_legal_count,
-              "checkpoint_selection": "lowest flat-state LONG/SHORT value MAE; decision match breaks ties",
+              "train_positive_value_class_counts": train_sign_counts,
+              "positive_value_loss_weight": args.positive_value_loss_weight,
+              "checkpoint_selection": "lowest validation flat positive-value Brier score at natural class prevalence; decision match breaks ties",
               "state_conditioned_majority_baseline_match_rate": base_accuracy,
               "majority_baseline_target_counts": base_counts,
               "history": history, "decision_target": "highest rule-generated legal action value; HOLD wins ties",
               "decision_loss_weight": args.decision_loss_weight,
               "illegal_actions_masked_in_training_and_inference": True,
               "sealed_forward": "not loaded or evaluated",
-              "objective": "legal action-value regression plus separate legal best-action classification",
+              "objective": "anchored action-value regression, legal best-action classification, and flat LONG/SHORT positive-net classification",
               "stop_loss_bps": 100, "fees_bps_per_side": 10, "slippage_bps_per_side": 5}
     (args.output_dir/"training-report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({"event": "action_decision_training_complete",
@@ -344,6 +447,7 @@ def main():
                       "checkpoint": str(args.output_dir/"model.pt"),
                       "parameter_count": parameter_count, "best_epoch": best_epoch,
                       "best_validation": best_metrics,
+                      "train_positive_value_class_counts": train_sign_counts,
                       "majority_baseline_match_rate": base_accuracy,
                       "device": report["device"]}, sort_keys=True), flush=True)
 
