@@ -2,26 +2,19 @@
 
 本页按当前仓库实现描述 GPU 微调路径。实时 kernel 状态和额度会变化；每次启动前都必须查询 Kaggle CLI，不要把文档里的历史额度或运行状态当作实时值。原始 capture、准备数据、checkpoint、预测和完整运行报告保留在 Kaggle。
 
-## 当前状态（Kaggle 核实于 2026-12-18）
+## 当前状态（Kaggle 核实于 2026-12-19）
 
-- `gpu-recursive-round-v70` 已在固定 GPU notebook `minglinl99/laya-gpu-finetune` version 45 完成。Kaggle 输出报告 Tesla T4/CUDA；冻结 encoder 0.044292 GPU 小时、解冻 encoder 0.065366 小时，合计 0.109658 小时。2026-12-12 查询时官方 CLI 显示已用 0.64h、剩余 29.36/30h，额度于 2026-12-12 00:00 UTC 刷新；这是历史记录，不代表当前额度。该轮网页 Active Events 已清空，kernel status 为 COMPLETE。
-- 本轮从原始 `convaiinnovations/laya` 基座出发，使用体验集 version 81 的成熟历史训练视图：1,846 条规范成熟样本，固定历史留出 370 条。可训练段 1,476 条，类别 flat/long/short = 1,107/176/193；为平衡训练而下采样至 721 条（352/176/193），各支再拆成 649 条训练和 72 条校准。留出类别为 225/56/89。
-- **解冻 encoder 没有带来交易改善，只把全 short 塌缩变成全 flat。**同一 370 条上，未微调基线与冻结分支均预测全 short，净 PnL 均为 -8,581.97 bps（成本 11,100 bps）；解冻分支预测全 flat，0 笔交易、净 PnL 0，与 always-flat 基线相同。always-flat 与解冻分支 accuracy 均为 0.6081，但 balanced accuracy 都只有 0.3333、macro-F1 都为 0.2521；这只是留出集 flat 占多数，不能算模型学会决策。
-- 该 370 条全部是回顾性历史留出，`fresh_future_evaluation_rows=0`；此前的 8 条真正前向样本已经包含其中，不能再次计入。此轮可用于发现“冻结保持 short、解冻转为 flat”，不能证明前向效果。
-- 结果已记入 Kaggle 累计体验集 version 82（Ready，备注 `Add verified GPU model evaluation gpu-recursive-round-v70`）。v70 为 370 条既有决策补记了模型评估，新增决策行数为 0；累计仍为 2,707 条（2,692 有效、15 无效）。规范训练视图仍为 1,846 条，flat/long/short = 1,332/232/282。
-- **全 flat 不是 abstain/answer 解码另行改写。**Kaggle CPU 诊断 notebook version 4 在 v70 的 370 行逐条核对 action 与概率 argmax，两支均 370/370 一致。冻结支全 short，平均概率 flat/long/short = 0.318378/0.314141/0.367478；解冻支全 flat，平均概率 = 0.474743/0.247275/0.277982。两支 action 全部不同，逐行平均概率绝对差为 0.10424234；但按实际 flat/long/short 标签分组后，各支平均概率仍然接近。训练报告里的 abstention threshold 1.0 不是全 flat 的直接原因；更符合证据的描述是模型整体预测偏置从 short 转向 flat，尚未显示稳定的标签区分。
-- **最新 GPU 轮 v71 没有改善交易决策。**固定 GPU notebook version 46 在 Tesla T4/CUDA 上完成 RLCD 与 soft-ce 两个冻结 encoder 分支，分别用时 0.095249h 和 0.096131h，合计 0.191380h。两支在 953 行冻结评估上的动作完全相同，均全 short；新鲜 583 行准确率 0.1441、balanced accuracy 0.3333、macro-F1 0.0840、费用后净 PnL -16,884.413 bps，与未微调基线相同。always-flat 基线该新鲜窗口净 PnL 为 0。370 行回顾性历史留出费用后净 PnL -8,581.970 bps；不能与新鲜前向指标混为一谈。交叉熵、Brier 和 ECE 有下降，但类别决策没有变化，不能算交易改善。
-- **V1 Spot 与缺口遮罩已在 Kaggle notebook version 14 完成（2026-12-18，CPU-only）。**全量检查 Spot 两个数据集的 878 个归档，共 58,812 条记录、0 个解析错误、0 条市场帧；只有 878 条 capture_started、878 条 capture_stopped 和 57,056 条 session_disconnected。断连原因是 HTTP 451 共 57,030 次、opening-handshake timeout 24 次、DNS 错误 2 次。Spot 没有可解析行情，已将 Spot 输入全体遮罩；不从控制日志补造价格。USDM 1m 有 53,224 条唯一 bar，0 个解析错误/冲突/精确重复。记录到 93 段内部缺口，合计 1,126 分钟，最大连续缺口 960 分钟；不填充或插值缺口，要求完整连续输入的 15m/1h/4h 聚合才保留，85/79/65 个不完整周期分别遮罩。得到 3,474 个 15m 决策、813 个 1h、160 个 4h。逐决策点的 1m/15m/1h/4h可用掩码中，2,310 个点四频率端点齐全，1,164 个点被输入缺口遮罩；未来 1h 窗口有 3,193 个完整、281 个被标签缺口遮罩；合并两类掩码后暂有 2,093 个候选点，训练/验证/封存时间段分别 1,275/442/376。这里尚未应用完整序列回看窗口（长度未冻结），因此 2,093 不是最终训练样本数；封存段只统计结构可用数，没有评估收益或标签指标。掩码和区间审计保存在 Kaggle `/kaggle/working/laya-v1-decision-gap-mask.jsonl` 与 `laya-v1-spot-gap-mask-audit.json`。CPU 扫描未消耗 GPU 额度，官方 quota 仍为 2.60h 已用、27.40h 剩余。未生成监督目标、确定性回放或训练策略。
-- **可复用 V1 增量处理模块已在现有 Kaggle notebook version 17 首次跑通（CPU-only）。**处理 1,786 个归档：908 个 USDM、878 个 Spot；USDM 生成 53,224 个 bar，无解析错误、冲突或重复；Spot 仍为 57,056 条断连控制事件、0 条行情帧。候选窗口回看 1m/15m/1h/4h = 60/48/24/6 根、每频率至少 50% token 有效，生成训练/验证/封存特征窗 1,284/548/232 条。这是输入窗口和 1h 时间窗结构合格数，不含 action-value 标签；回看长度与有效率仍是候选配置。SQLite 缓存、逐决策 attention mask、特征 JSONL 和训练窗 scaler 留在 Kaggle `/kaggle/working`。之前 75% 门槛下无训练窗口；封存段只统计结构数，未读标签或评估效果。CPU 运行未消耗 GPU 额度，官方 quota 仍为 2.60h 已用、27.40h 剩余。
-- **V1 notebook version 18 已保存为可复用分段流程，未运行。**仍在 `minglinl99/laya-market-action-transformer-v1`，将挂载清点之后的模块准备/缓存恢复、Spot 与 USDM 增量解析、特征与缺口 mask、结果摘要拆成独立 cell。后续同步数据后只解析新增或变化归档，再从累计 SQLite bar 缓存重建窗口。使用 Kaggle CLI `kernels push --no-run` 保存，因此这次没有重扫数据、没有消耗 GPU 额度、没有生成标签或启动训练。
-- **V1 notebook version 19 加入已结算 Funding 抽取 cell，仍未运行。**新增解析器只接受原始 API 响应 SHA-256、响应内容和记录数一致的结算行；相同结算合并，冲突时点遮罩，缺失 mark price 报告但不推算。两项合成归档测试通过，notebook 全部代码 cell 编译通过。Kaggle 实际 Funding 覆盖数尚未读取；仍未生成 action-value 标签或启动训练。使用 `--no-run` 保存，没有重扫行情数据。
-- **Funding 实际核对发现输入源没有成功 API 页。**V1 notebook version 21 扫描 888 个 finalized-funding 归档、217,518 条记录，发现 107,427 个 `funding_api_error` 与 107,427 个 `gap_detected`，但没有任何 `funding_api_page`，可用结算行数为 0。version 22 抽查一条旧错误记录为 HTTP 451；该批旧归档缺结构化错误类别，所以没有证据说所有错误状态都相同。Funding 覆盖为空，不得把缺失 Funding 当作零成本或生成完整成本后价值标签。version 21/22 是只读 Funding 核对，没有解析行情或训练。
-- **完整 V1 数据流程已恢复到同一 notebook version 24。**Funding-only 核对用过的临时 cell 已替换回挂载清点、增量 Spot/USDM、缺口与特征、Funding 抽取、摘要等完整步骤。version 24 使用 `--no-run` 保存，没有重新扫描或启动训练。
-- V1 当前沿用私有数据快照 `minglinl99/td-market-vps-captures` 与 `minglinl99/td-market-vps-captures-increment-20261120`；最后核对的 increment manifest 含 542 个新增 capture ID、2,779 个闭合归档新增或核验、5 个未闭合延期、0 个无效项、2,877 条 remote loss records。此后没有重跑 Relay 同步；Kaggle V1 version 14 已在该挂载快照内完成 USDM/Spot 审计与缺口掩码。
-- 每 15m 重评，预测固定未来 1h 成本后价值；1h 仅为价值目标，不强平。四头为 LONG/SHORT/HOLD/CLOSE；状态和持仓成本、持仓时间、累计 Funding 入模；反手先 CLOSE，再下一决策开反向，V1 不加仓。回撤按账户权益高水位计算，权益含已实现/未实现盈亏、手续费和 Funding：DD 0–5% 用 100% 风险预算、5–10% 用 75%、10–15% 用 50%，DD≥15% 停止新开仓。单笔风险 0.5%，固定 2x 逐仓、名义敞口≤权益 2 倍；仓位按风险预算和止损距离由独立控制器计算。保留先前规定的日内亏损 2% 停止新开仓。主训练目标为 1h 成本后累计净收益，累计到平仓收益为辅助目标；V1 先确定性回放。连续目标仓位头放到 V2，多期限、动态风险预算和随机化执行优化放到后续。训练/验证/封存前向按时间 60/20/20；所有升级须通过独立封存前向评估。原 `minglinl99/laya-gpu-finetune` 留在原处、不冻结、不改动；新线不读取 v71/旧递归 checkpoint。写回放前还需落实止损距离算法、日内亏损计量和重置时点，以及四频率特征回看长度。
-- v71 的成熟 outcome 与模型预测已发布回 Kaggle 累计体验集；数据集 Ready，CLI 显示于 2026-12-16 07:30:18 UTC 更新。累计 3,660 条（3,645 有效、15 无效），为下一轮生成 1,943 条训练和 486 条留出。Kaggle CLI 未返回当前版本号，因此不推定版本号。训练时额度由已用 2.04h 增至 2.28h，当前剩余 27.72/30h（刷新时间 2026-12-19 00:00 UTC）。
-- 2026-12-16 核对固定 Relay notebook `minglinl99/laya-kaggle-relay-increment-sync-main` version 35：Kaggle 状态 `COMPLETE`，日志 `state=published`，数据集状态 `ready`。本次发布 2,237 个已闭合归档（新增或核验）、新增 789 个 capture ID；累计索引 4,161 个 ID，2,237 条闭合、5 条未闭合延期，0 个无效 manifest 项；保留 2,877 条 remote loss records，不补造缺失数据。同步输入 10,361,666,404 字节，manifest SHA-256 `8a0e1485299ac1155c5e99576df98ad7fb5d3b97bdff347aa2771bac444bd037`。Kaggle `datasets list --mine` 确认数据集于 2026-12-15 10:16:57 UTC 更新且状态 Ready；上一版已核实为 version 77，本次 CLI 未返回具体版本号，因此不推定版本号。失败根因是完整性检查曾要求未闭合 capture 也必须有归档；修复后本次同步通过。没有启动 CPU/GPU 模型微调。
-- 2026-12-16 固定 CPU 数据准备项目 `minglinl99/laya-cpu-data-preparation` version 34 完成（`gpu_enabled=false`，仅数据处理）。基于最新 Relay 输入生成 1,202 条训练行（flat/long/short = 777/213/212）和 583 条新鲜候选评估行（428/71/84）。评估与累计历史时间戳重叠 0，15 分钟 embargo 排除 0；训练与评估间隔 30 分钟。成熟累计历史规范视图为 1,846 条。评估标签偏向 flat（73.4%）。随后 GPU version 46 已完成微调，统计见上。
+- 当前主线是从随机初始权重建立的 Laya V1；旧 `laya-gpu-finetune` / v71 只作为历史记录，不是当前训练输入。
+- 已训练模型来自同一 Kaggle notebook `minglinl99/laya-market-action-transformer-v1` version 46：Tesla T4，76,932 参数，14 epoch，最佳 epoch 7。验证集 MAE 21.90 bps（零值基线 25.26），动作匹配 49.08%（多数动作基线 50.35%）。
+- 同一 notebook version 50 加入模型驱动顺序回放并完成：回放程序只读验证特征与价格，没有打开训练/验证标签，也没有在封存前向段做预测或回放。现有准备步骤重新生成了训练/验证标签与封存特征覆盖统计，但没有生成封存标签。721 个决策全部经过 T4/CUDA。结果为 719 次 HOLD、一次 SHORT 开仓、一次 CLOSE；空仓时 57 次原始 top action 为非法 CLOSE，均由动作掩码拦截。没有加仓或未平仓反手。说明执行状态转换可运行，当前检查点仍几乎全 HOLD，尚未学出有用的开平仓节奏。详细记录见 [V1 模型动作回放报告](laya-v1-model-action-replay-2026-12-19.md)。
+- 回放期间模型推理后的权益倍数和回撤只作执行诊断；该验证集参与过模型选择，不能作为独立效果或盈利证据。封存前向段仍未读取。
+- 当前输入是 Kaggle 私有快照 `td-market-vps-captures`、`td-market-vps-captures-increment-20261120` 与 `laya-usdm-historical-backfill-20261219`。最新 notebook 重新处理 5,492 个增量归档；Spot 仍无有效行情，V1 使用 USDM 与标记价格并保留缺口遮罩。
+- 运行结束后 Kaggle CLI quota 为 GPU 已用 0.23h、剩余 29.77h（2026-12-19 查询）。其中包含失败的 notebook 启动尝试；不要把全部额度变化算作模型推理耗时。
+- 下一步先核对验证段各持仓状态下的训练目标和值头输出，查清为何空仓时模型常把 CLOSE 排第一、实际只开一笔；只在训练/验证段调整监督目标或动作选择校准，再用原 notebook 回放。盈利不是当前 V1 流程验收条件，封存前向集保持未触碰。
+
+## 历史状态（2026-12-18 及更早）
+
+下文 v70/v71 等递归微调记录属于旧路线历史，不代表当前 V1 checkpoint、输入或 notebook 状态。
 
 ## 历史运行记录
 
