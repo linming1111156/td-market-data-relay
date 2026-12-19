@@ -10,6 +10,7 @@ import sqlite3
 import sys
 from collections import Counter
 from pathlib import Path
+from statistics import mean, median
 
 import numpy as np
 import torch
@@ -65,6 +66,13 @@ def market_tensor(feature: dict):
     return torch.from_numpy(x).unsqueeze(0), torch.from_numpy(masks).unsqueeze(0)
 
 
+def numeric_summary(values):
+    if not values:
+        return {"count": 0}
+    return {"count": len(values), "mean": mean(values), "median": median(values),
+            "min": min(values), "max": max(values), "nonpositive_count": sum(v <= 0 for v in values)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--feature-dir", required=True, type=Path)
@@ -108,12 +116,22 @@ def main():
     side = 0
     entry_price = quantity = entry_cost = funding_cash = 0.0
     entry_ms = None
+    entry_equity = 1.0
+    entry_decision_action = None
+    entry_predicted_value_bps = 0.0
+    entry_value_edge_bps = 0.0
+    entry_decision_margin = 0.0
     stopped = False
     next_funding_index = 0
     counts = Counter()
     transitions = Counter()
     action_counts = Counter()
     raw_action_counts = Counter()
+    decision_value_counts = Counter()
+    decision_margins = []
+    value_regrets = []
+    entry_proposals = []
+    completed_trades = []
     rows = []
     max_dd = 0.0
     daily_block_count = dd_block_count = 0
@@ -121,14 +139,28 @@ def main():
 
     def close_position(price: float, timestamp: int, reason: str):
         nonlocal equity, side, entry_price, quantity, entry_cost, funding_cash, entry_ms, stopped
+        nonlocal entry_equity, entry_decision_action, entry_predicted_value_bps, entry_value_edge_bps, entry_decision_margin
         if side == 0:
             return
-        equity += side * quantity * (price - entry_price) + funding_cash - entry_cost
-        equity -= quantity * price * SIDE_COST
+        gross = side * quantity * (price - entry_price)
+        exit_cost = quantity * price * SIDE_COST
+        trade_net = gross + funding_cash - entry_cost - exit_cost
+        equity += trade_net
+        completed_trades.append({
+            "side": "LONG" if side > 0 else "SHORT", "entry_time_ms": entry_ms,
+            "exit_time_ms": timestamp, "exit_reason": reason,
+            "entry_predicted_value_bps": entry_predicted_value_bps,
+            "entry_value_edge_vs_hold_bps": entry_value_edge_bps,
+            "entry_decision_logit_margin": entry_decision_margin,
+            "realized_net_bps_of_equity_at_entry": trade_net / max(entry_equity, 1e-8) * 10_000.0,
+        })
         transitions[f"{('LONG' if side > 0 else 'SHORT')}_to_FLAT:{reason}"] += 1
         side = 0
         entry_price = quantity = entry_cost = funding_cash = 0.0
         entry_ms = None
+        entry_equity = equity
+        entry_decision_action = None
+        entry_predicted_value_bps = entry_value_edge_bps = entry_decision_margin = 0.0
         stopped = reason == "stop_100bps"
 
     def mark_equity(price: float):
@@ -214,14 +246,32 @@ def main():
         raw_action = ACTION_NAMES[int(torch.argmax(decision_logits).item())]
         chosen_index = max((ACTION_INDEX[a] for a in legal), key=lambda i: decision_logits[i].item())
         action = ACTION_NAMES[chosen_index]
+        value_index = max((ACTION_INDEX[a] for a in legal), key=lambda i: raw_values[i].item())
+        value_action = ACTION_NAMES[value_index]
+        legal_logit_values = sorted((float(decision_logits[ACTION_INDEX[a]].item()) for a in legal), reverse=True)
+        decision_margin = legal_logit_values[0] - legal_logit_values[1] if len(legal_logit_values) > 1 else 0.0
+        selected_value_bps = float(raw_values[chosen_index].item() * 100.0)
+        value_top_bps = float(raw_values[value_index].item() * 100.0)
+        value_regret_bps = max(0.0, value_top_bps - selected_value_bps)
         counts["decisions"] += 1
         raw_action_counts[f"{('FLAT' if side == 0 else ('LONG' if side > 0 else 'SHORT'))}:{raw_action}"] += 1
+        decision_value_counts[f"{('FLAT' if side == 0 else ('LONG' if side > 0 else 'SHORT'))}:{action}:{value_action}"] += 1
+        decision_margins.append(decision_margin)
+        if action != value_action:
+            value_regrets.append(value_regret_bps)
         if raw_action not in legal:
             counts["illegal_raw_top_action_masked"] += 1
         position_before_name = "FLAT" if side == 0 else ("LONG" if side > 0 else "SHORT")
         before_side = side
         if side == 0 and action in ("LONG", "SHORT"):
+            value_edge_vs_hold = float((raw_values[chosen_index] - raw_values[ACTION_INDEX["HOLD"]]).item() * 100.0)
+            proposal = {"action": action, "value_head_action": value_action,
+                        "value_head_selected_action_bps": selected_value_bps,
+                        "value_head_edge_vs_hold_bps": value_edge_vs_hold,
+                        "decision_logit_margin": decision_margin,
+                        "decision_and_value_heads_agree": action == value_action}
             if not rstate.may_open_new_position:
+                entry_proposals.append({**proposal, "risk_blocked": True})
                 counts["risk_blocked_open_proposals"] += 1
                 if rstate.daily_loss_fraction >= spec.daily_loss_limit_fraction:
                     daily_block_count += 1
@@ -229,10 +279,16 @@ def main():
                     dd_block_count += 1
                 action = "HOLD"
             else:
+                entry_proposals.append({**proposal, "risk_blocked": False})
                 side = 1 if action == "LONG" else -1
                 amount = risk.size_position_notional(rstate, STOP_BPS, spec)
                 quantity = amount / price
                 entry_price, entry_ms = price, t
+                entry_equity = current_equity
+                entry_decision_action = action
+                entry_predicted_value_bps = selected_value_bps
+                entry_value_edge_bps = value_edge_vs_hold
+                entry_decision_margin = decision_margin
                 entry_cost = amount * SIDE_COST
                 funding_cash = 0.0
                 transitions[f"FLAT_to_{action}"] += 1
@@ -254,6 +310,9 @@ def main():
                      "decision_logits": {name: round(float(decision_logits[i].item()), 6)
                                          for i, name in enumerate(ACTION_NAMES)},
                      "equity_after_action": round(mark_equity(mark_price), 10),
+                     "value_head_best_legal_action": value_action,
+                     "value_head_regret_bps_vs_decision_choice": round(value_regret_bps, 6),
+                     "decision_logit_margin": round(decision_margin, 6),
                      "drawdown": round(dd, 10), "daily_loss_fraction": round(rstate.daily_loss_fraction, 10)})
         previous_decision = t
 
@@ -276,6 +335,30 @@ def main():
                       "drawdown_soft_limit": 0.10, "risk_day_timezone": "UTC"},
         "counts": dict(counts), "actions": dict(action_counts),
         "raw_model_top_actions_before_legality_mask": dict(raw_action_counts),
+        "head_comparison": {"decision_vs_value_top_action_counts": dict(decision_value_counts),
+                            "decision_value_disagreement_count": sum(n for k, n in decision_value_counts.items()
+                                                                       if k.split(":")[1] != k.split(":")[2]),
+                            "decision_value_disagreement_rate": sum(n for k, n in decision_value_counts.items()
+                                                                    if k.split(":")[1] != k.split(":")[2]) / max(counts["decisions"], 1),
+                            "decision_logit_margin": numeric_summary(decision_margins),
+                            "value_head_regret_when_heads_disagree_bps": numeric_summary(value_regrets)},
+        "entry_value_diagnostics": {"proposals": len(entry_proposals),
+                                    "executed": sum(not x["risk_blocked"] for x in entry_proposals),
+                                    "risk_blocked": sum(x["risk_blocked"] for x in entry_proposals),
+                                    "predicted_value_edge_vs_hold_bps": numeric_summary(
+                                        [x["value_head_edge_vs_hold_bps"] for x in entry_proposals]),
+                                    "executed_entry_value_edge_vs_hold_bps": numeric_summary(
+                                        [x["value_head_edge_vs_hold_bps"] for x in entry_proposals if not x["risk_blocked"]]),
+                                    "executed_entries_with_nonpositive_value_edge": sum(
+                                        not x["risk_blocked"] and x["value_head_edge_vs_hold_bps"] <= 0
+                                        for x in entry_proposals),
+                                    "executed_entries_where_heads_disagree": sum(
+                                        not x["risk_blocked"] and not x["decision_and_value_heads_agree"]
+                                        for x in entry_proposals)},
+        "completed_trade_diagnostics": {"count": len(completed_trades),
+                                        "realized_net_bps_of_equity_at_entry": numeric_summary(
+                                            [x["realized_net_bps_of_equity_at_entry"] for x in completed_trades]),
+                                        "trades": completed_trades},
         "state_transitions": dict(transitions),
         "risk_blocks": {"daily_loss": daily_block_count, "drawdown_hard": dd_block_count},
         "checks": {"all_selected_actions_legal": True,

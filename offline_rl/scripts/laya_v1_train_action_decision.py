@@ -145,6 +145,9 @@ def evaluate(model, loader, device):
     mae_sum = value_count = zero_sum = decision_correct = examples = 0
     pred_actions, target_actions, pred_by_pos, target_by_pos = Counter(), Counter(), defaultdict(Counter), defaultdict(Counter)
     correct_by_pos = Counter()
+    decision_value_counts = Counter()
+    regret_by_pos = defaultdict(list)
+    margin_by_pos = defaultdict(list)
     with torch.no_grad():
         for x, masks, state, target, legal, best_action, position_side in loader:
             x, masks, state, target, legal, best_action, position_side = (
@@ -155,26 +158,43 @@ def evaluate(model, loader, device):
             zero_sum += (target.abs() * 100.0).masked_select(legal).sum().item()
             masked_logits = logits.masked_fill(~legal, -1e9)
             pred = masked_logits.argmax(dim=1)
+            value_pred = values.masked_fill(~legal, -1e9).argmax(dim=1)
             decision_correct += int((pred == best_action).sum().item())
             examples += len(best_action)
-            for p, y, yh in zip(position_side.cpu().tolist(), best_action.cpu().tolist(), pred.cpu().tolist(), strict=True):
+            for p, y, yh, vpred, qrow, lrow, lmask in zip(
+                    position_side.cpu().tolist(), best_action.cpu().tolist(), pred.cpu().tolist(),
+                    value_pred.cpu().tolist(), values.cpu().tolist(), logits.cpu().tolist(),
+                    legal.cpu().tolist(), strict=True):
                 pname = POSITION_NAMES[int(p)]
                 pred_actions[f"{pname}:{ACTION_NAMES[yh]}"] += 1
                 target_actions[f"{pname}:{ACTION_NAMES[y]}"] += 1
                 target_by_pos[int(p)][int(y)] += 1
                 pred_by_pos[int(p)][int(yh)] += 1
                 correct_by_pos[int(p)] += int(y == yh)
+                decision_value_counts[f"{pname}:{ACTION_NAMES[yh]}:{ACTION_NAMES[vpred]}"] += 1
+                if yh != vpred:
+                    regret_by_pos[int(p)].append(max(0.0, (qrow[vpred]-qrow[yh])*100.0))
+                legal_logits = [lrow[i] for i, is_legal in enumerate(lmask) if is_legal]
+                legal_logits.sort(reverse=True)
+                margin_by_pos[int(p)].append(legal_logits[0]-legal_logits[1] if len(legal_logits)>1 else 0.0)
     position_accuracy = {}
     for side, targets in target_by_pos.items():
         total = sum(targets.values())
         position_accuracy[POSITION_NAMES[side]] = {"examples": total,
             "decision_match_rate": correct_by_pos[side] / max(total, 1),
+            "decision_vs_value_disagreement_rate": 1.0-sum(
+                n for key, n in decision_value_counts.items() if key.startswith(POSITION_NAMES[side]+":") and
+                key.split(":")[1] == key.split(":")[2]) / max(total,1),
+            "mean_value_regret_when_decision_head_differs_bps": (
+                sum(regret_by_pos[side]) / max(len(regret_by_pos[side]),1)),
+            "mean_decision_logit_margin": sum(margin_by_pos[side])/max(len(margin_by_pos[side]),1),
             "target_actions": {ACTION_NAMES[a]: n for a, n in targets.items()},
             "predicted_actions": {ACTION_NAMES[a]: n for a, n in pred_by_pos[side].items()}}
     return {"legal_action_mae_bps": mae_sum / max(value_count, 1),
             "zero_value_baseline_mae_bps": zero_sum / max(value_count, 1),
             "decision_match_rate": decision_correct / max(examples, 1),
             "predicted_actions": dict(pred_actions), "target_best_actions": dict(target_actions),
+            "decision_vs_value_action_counts": dict(decision_value_counts),
             "position_action_counts": position_accuracy,
             "examples": examples, "legal_values": value_count}
 
