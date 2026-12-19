@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-import laya_v1_train_action_value as train
+import laya_v1_train_action_decision as train
 import laya_v1_replay as risk
 
 M = 60_000
@@ -84,7 +84,7 @@ def main():
 
     report = json.loads(args.training_report.read_text())
     checkpoint = torch.load(args.checkpoint, map_location="cuda", weights_only=True)
-    model = train.ActionValueNet().cuda()
+    model = train.ActionDecisionNet().cuda()
     model.load_state_dict(checkpoint["state_dict"])
     model.eval()
     bars, marks = load_market(args.market_db, args.mark_csv)
@@ -209,9 +209,10 @@ def main():
             legal = ["HOLD", "CLOSE"]
         state_tensor = torch.tensor([portfolio], dtype=torch.float32, device=device)
         with torch.no_grad():
-            raw_values = model(x.to(device), mask.to(device), state_tensor)[0]
-        raw_action = ACTION_NAMES[int(torch.argmax(raw_values).item())]
-        chosen_index = max((ACTION_INDEX[a] for a in legal), key=lambda i: raw_values[i].item())
+            raw_values, decision_logits = model(x.to(device), mask.to(device), state_tensor)
+            raw_values, decision_logits = raw_values[0], decision_logits[0]
+        raw_action = ACTION_NAMES[int(torch.argmax(decision_logits).item())]
+        chosen_index = max((ACTION_INDEX[a] for a in legal), key=lambda i: decision_logits[i].item())
         action = ACTION_NAMES[chosen_index]
         counts["decisions"] += 1
         raw_action_counts[f"{('FLAT' if side == 0 else ('LONG' if side > 0 else 'SHORT'))}:{raw_action}"] += 1
@@ -250,6 +251,8 @@ def main():
                      "legal_actions": legal,
                      "predicted_values_bps": {name: round(float(raw_values[i].item()*100.0), 6)
                                                for i, name in enumerate(ACTION_NAMES)},
+                     "decision_logits": {name: round(float(decision_logits[i].item()), 6)
+                                         for i, name in enumerate(ACTION_NAMES)},
                      "equity_after_action": round(mark_equity(mark_price), 10),
                      "drawdown": round(dd, 10), "daily_loss_fraction": round(rstate.daily_loss_fraction, 10)})
         previous_decision = t
@@ -265,6 +268,7 @@ def main():
         "split": "validation only; no label file opened; sealed forward not read",
         "validation_feature_rows": len(validation), "processed_decisions": counts["decisions"],
         "model_training_validation_metrics": report["best_validation"],
+        "state_conditioned_majority_baseline_match_rate": report.get("state_conditioned_majority_baseline_match_rate"),
         "execution": {"decision_interval_minutes": 15, "stop_loss_bps": STOP_BPS,
                       "fee_bps_each_side": FEE_BPS, "slippage_bps_each_side": SLIPPAGE_BPS,
                       "risk_per_trade": 0.005, "fixed_leverage_cap": 2.0,

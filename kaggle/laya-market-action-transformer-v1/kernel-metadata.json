@@ -16,8 +16,7 @@
   "dataset_sources": [
     "minglinl99/td-market-vps-captures",
     "minglinl99/td-market-vps-captures-increment-20261120",
-    "minglinl99/laya-usdm-historical-backfill-20261219",
-    "minglinl99/laya-v1-v46-action-model-artifact"
+    "minglinl99/laya-usdm-historical-backfill-20261219"
   ],
   "kernel_sources": [],
   "competition_sources": [],
