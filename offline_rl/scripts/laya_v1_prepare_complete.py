@@ -132,22 +132,37 @@ def label_states(t, bars, marks, funding):
         if events is None:
             return None
         # Horizon uses a hypothetical exit cost for comparable net values.
-        pnl = side*qty*(price-reference) - entry_cost - qty*price*FEE + funding.cash(events,side,qty)
+        gross = side*qty*(price-reference)
+        funding_pnl = funding.cash(events,side,qty)
+        entry_notional, exit_notional = qty*reference, qty*price
+        fee_cost = (entry_notional + exit_notional) * COST.fee_bps_each_side / 10_000
+        slippage_cost = (entry_notional + exit_notional) * COST.slippage_bps_each_side / 10_000
+        pnl = gross - entry_cost - qty*price*FEE + funding_pnl
         adverse = max((max(0.0, side*(reference - (marks[u][2] if side == 1 else marks[u][1])))
                        for u in range(start, when, M)), default=0.0)
-        return pnl/equity*10_000, qty*adverse/equity*10_000
+        scale = 10_000 / equity
+        components = {"gross_price_bps": gross*scale,
+                      "funding_bps": funding_pnl*scale,
+                      "fee_cost_bps": fee_cost*scale,
+                      "slippage_cost_bps": slippage_cost*scale,
+                      "net_bps": pnl*scale,
+                      "stopped_before_horizon": stopped,
+                      "holding_minutes": int((when-t) / M),
+                      "funding_settlements": len(events)}
+        return pnl/equity*10_000, qty*adverse/equity*10_000, components
 
-    values, risk = {"HOLD": 0.0}, {"HOLD": 0.0}
+    values, risk, value_components = {"HOLD": 0.0}, {"HOLD": 0.0}, {}
     for side, name in ((1,"LONG"),(-1,"SHORT")):
         entry = bars[t].open
         result = value(side, notional/entry, entry, notional*FEE, 1.0, t)
         if result is None:
             return []
-        values[name], risk[name] = result
+        values[name], risk[name], value_components[name] = result
     rows = [{"position_side": 0, "equity": 1.0, "position_notional": 0.0,
              "entry_price": None, "unrealized_return_bps": 0.0,
              "holding_minutes": 0, "accrued_funding_bps": 0.0,
-             "drawdown": 0.0, "values_bps": values, "adverse_bps": risk}]
+             "drawdown": 0.0, "values_bps": values, "adverse_bps": risk,
+             "values_components_bps": value_components}]
     # Simulate surviving positions with several ages so HOLD/CLOSE is not learned
     # only from a position opened at the immediately preceding decision.
     for age in HOLDING_AGES_MINUTES:

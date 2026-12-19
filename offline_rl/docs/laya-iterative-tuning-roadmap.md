@@ -3,6 +3,7 @@
 本页按当前仓库实现描述 GPU 微调路径。实时 kernel 状态和额度会变化；每次启动前都必须查询 Kaggle CLI，不要把文档里的历史额度或运行状态当作实时值。原始 capture、准备数据、checkpoint、预测和完整运行报告保留在 Kaggle。
 
 ## 当前状态（Kaggle 核实于 2026-12-19）
+- v65 在原有 notebook 上完成训练段四频率信号与成本分解（CPU 诊断，无微调）。2,105/2,105 条特征与标签对齐，无跳过；四频率与 1 小时净价值的区块内相关整体较弱（最大绝对 Pearson r 约 0.15），正例率按周有波动。训练段平均毛价差不足以覆盖约 10 bps 手续费与 5 bps 滑点，Funding 均值影响不足 0.04 bps；主要拖累来自交易成本。详情见 [训练段信号与成本诊断](laya-v1-train-signal-cost-drift-results-2026-12-19.md)。下一步核对标签成本假设与执行设定一致性，之后再开展基础动作学习；sealed-forward 继续封存。version 64 曾因损坏的单元换行启动失败，已从干净版本恢复并修复；version 65 成功。
 
 - 当前主线是从随机初始权重建立的 Laya V1；旧 `laya-gpu-finetune` / v71 只作为历史记录，不是当前训练输入。
 - 初始价值模型来自同一 Kaggle notebook version 46：Tesla T4，76,932 参数，14 epoch，最佳 epoch 7；验证匹配率低于多数动作基线，故增加独立合法动作决策头。
