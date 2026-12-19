@@ -2,7 +2,7 @@
 
 ## 状态与边界
 
-本文件是当前 RL 改造的主设计文档，覆盖先前“三头 + 联合策略层”的方案。当前只完成代码审查和设计；未改模型、数据格式或 checkpoint，未启动训练。发现的标签、回放与时间切分问题必须先解决并记录，再进入小规模 PPO。
+本文件是当前 RL 改造的主设计文档，覆盖先前“三头 + 联合策略层”的方案。当前已新增隔离的 Actor-Critic/PPO 原语模块；未改旧监督模型实现、核心数据格式或 checkpoint，未启动市场训练。发现的标签、回放与时间切分问题必须先解决并记录，再进入小规模 PPO。
 
 保留 Kaggle notebook `minglinl99/laya-market-action-transformer-v1` 及其监督学习权重作为基线和初始化来源。不要创建新的 GPU 项目，不覆盖原有训练产物；新实验使用新目录/新 run ID 和新文件名。
 
@@ -50,6 +50,7 @@
 ```
 
 - 保留原 Transformer trunk 与监督模型。Actor 的动作头在当前账户状态下做合法动作 mask：空仓 BUY/SELL/HOLD；持仓 HOLD/CLOSE。V1 不加仓，反手必须先 CLOSE 再于后续决策重新开仓。
+- 第一轮 PPO pilot 冻结整个 Transformer trunk，只训练新 Actor 头和 Critic；监督动作头可复制初始化，仓位头从新权重开始。确认 on-policy 更新、模拟账本和风险行为正确后，才考虑解冻末层作为单独 ablation。
 - 仓位 Actor 只在 BUY/SELL 时采样连续比例；25/50/75/100% 是辅助分类分布与可解释诊断，不是把连续输出硬量化。风险控制器对提议做缩小或拒绝；模型输出不得覆盖仓位、杠杆、回撤或日亏损规则。
 - Critic 显式接收状态、提议动作及开仓仓位比例，输出 `Q(s,a,z)`。旧四槽 value head 可作为 supervised warm start/蒸馏目标保留；不应把它改名后直接视作 PPO critic。PPO 的 critic 必须用 rollout 中同策略的回报更新。
 - Actor 联合动作 log-prob 为 `log π_action(a|s) + log π_size(z|s)`；HOLD/CLOSE 时不计 position log-prob。保存提议动作/比例、风险处理后执行动作/实际名义仓位，PPO ratio 对应提议概率，Critic/奖励反映风控器后的实际结果。
@@ -95,7 +96,7 @@ Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rol
 | 阶段 | 工作 | 通过条件 | 当前状态 |
 | --- | --- | --- | --- |
 | 1. 价值头诊断与设计 | 核对旧输出、checkpoint、标签、执行成本、数据分割；冻结新 `Q(s,a,z)`/PPO 接口 | checkpoint 可读取但保留原件；标签/成本/时间窗口解释一致；列出 unresolved 项 | 代码/文档审查已完成；远端 checkpoint 文件 hash 尚未检查，回放与 episode 规则未通过 |
-| 2. 价值头改造与独立验证 | 新模型类/权重转换，不改旧格式；训练段做 action-conditioned critic 监督/蒸馏与数值验证 | 旧模型可复现；新旧预测映射误差可解释；无 held-out 读入 | 未开始 |
+| 2. 价值头改造与独立验证 | 新模型类/权重转换，不改旧格式；先冻结 Transformer，只训练新 Actor/Critic 头；不启动市场训练 | PPO 组件检查通过；旧模型可复现；Q 初始化误差可解释；无 held-out 读入 | 本地 Actor-Critic/PPO 原语已实现并通过 3 项合成张量测试；尚未连接市场环境、远端 checkpoint 或训练 |
 | 3. RL 环境与多 Agent 采集 | 冻结唯一 Laya 环境，Agent 用同一权重快照、独立 seed 采轨迹 | 账本/风险/缺口/Funding 单步核对通过；重复市场时段正确计数；轨迹全标 policy version | 未开始；当前 simulator discrepancy 阻塞 |
 | 4. Actor-Critic 与 PPO | GPU 集中 Learner；当前 policy rollout only；checkpoint 新路径保存 | PPO ratio/GAE/mask 单测通过；复现相同 seed 输出；KL/clip 等诊断可用 | 未开始 |
 | 5. 小规模训练与严格时间外评估 | 少量更新和新鲜封存窗一次性评估 | 多 seed/episode 报告不泄漏；与监督模型/flat 同窗对照且满足风险约束 | 未开始；等待数据、环境和 OOS 依赖 |

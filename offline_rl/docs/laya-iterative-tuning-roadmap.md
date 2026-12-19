@@ -4,15 +4,15 @@
 
 ## 当前状态（2026-12-19）
 
-- 已完成只读代码/文档审查与架构设计；没有修改模型、核心数据格式或 checkpoint，没有启动训练。
+- 已完成代码/文档审查与架构设计；本地新增隔离的冻结主干 Actor-Critic/PPO 原语和 3 项合成张量测试。旧监督模型实现、核心数据格式与 checkpoint 未改，尚未连接市场环境或启动训练。
 - 本地 Kaggle notebook 源保留四频率 Transformer、监督动作头/价值头/正价值辅助头与分段回放。最近官方 CLI 查询显示 `minglinl99/laya-market-action-transformer-v1` 为 `COMPLETE`；日志确认 Tesla T4 上的 v70 训练结束，价值头 argmax 分支在 721 个验证决策上全 HOLD。
 - 监督模型的 Kaggle 输出目录由 notebook 指向 `/kaggle/working/laya-v1-basic-action-run/decision_head_value_ranked_all/`。本地没有模型权重文件；本轮未下载 Kaggle outputs，因此远端 checkpoint 的实际文件、参数 hash 和兼容性仍待 Kaggle 内只读核对。任何改造都必须复制到新目录并保留旧权重。
 - 当前实现不是 PPO：Laya value head 是四个动作槽位的一小时规则价值回归；仓库另一套 `td_market_data_rl` 是不同数据格式/动作空间的 REINFORCE 原型。两者不能混用轨迹或权重。
 
 ## 执行阶段与依赖
 
-1. **价值头诊断与设计**：本阶段审查完成。正式进入实现前，仍需核对 Kaggle 远端 checkpoint、确定唯一 Laya 交易环境，并解决成本/stop fill、Funding 缺口、episode 终止及严格 OOS 设计。
-2. **价值头改造与独立验证**：新建动作条件 `Q(s,a,z)` Critic 接口；保留监督 checkpoint 原件，以独立副本做权重映射/蒸馏。先在训练时间窗完成数值和标签验证；不读取 sealed-forward。
+1. **价值头诊断与设计**：审查已完成。正式市场训练前仍需核对 Kaggle 远端 checkpoint、确定唯一 Laya 交易环境，并解决成本/stop fill、Funding 缺口、episode 终止及严格 OOS 设计。
+2. **价值头改造与独立验证**：本地新增动作条件 `Q(s,a,z)` Critic 与 PPO loss/GAE 原语；第一轮冻结 Transformer，只训新 Actor/Critic 头。保留监督 checkpoint 原件，以独立副本做权重映射。3 项合成张量测试通过；尚未连接行情环境或启动训练。
 3. **RL 环境与多 Agent rollout**：中央 Learner 冻结同一策略快照，多 Agent 以独立 seed 采集本轮 on-policy 轨迹；轨迹记录 `policy_version`。新一轮更新后，旧版本轨迹不进入新的 PPO batch。唯一市场时间与 Agent/seed 数量分开统计。
 4. **Actor-Critic 与 PPO**：动作头 + 连续仓位头组成 Actor；动作条件 Critic 用冻结环境产生的 on-policy 回报训练；中央 GPU Learner 更新。旧策略经验和反事实动作值不能冒充 on-policy rollout。
 5. **小规模训练和时间外评估**：只有标签/成本/环境、泄漏检查与实现验证通过后才开始。与监督模型及 always-flat 同一封存时间窗对照；先看成本后净收益、最大回撤/日亏损限制、换手和尾部损失。历史 Validation 已复用，旧 sealed-forward 没有完整 outcome，不得拿来调参。
