@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare and audit V1 data on Kaggle. Never trains or evaluates a model."""
+"""Prepare V1 features and simulated flat/open-position action-value samples."""
 import argparse
 import bisect
 import csv
@@ -18,6 +18,7 @@ M = 60_000
 H = 60 * M
 DAY = 24 * H
 STOP_BPS = 100.0
+HOLDING_AGES_MINUTES = (15, 30, 60, 120, 240)
 COST = replay.ExecutionCosts(10.0, 5.0)
 RISK = replay.RiskSpec()
 FEE = (COST.fee_bps_each_side + COST.slippage_bps_each_side) / 10_000
@@ -144,50 +145,54 @@ def label_states(t, bars, marks, funding):
             return []
         values[name], risk[name] = result
     rows = [{"position_side": 0, "equity": 1.0, "position_notional": 0.0,
-             "entry_price": None, "holding_minutes": 0, "accrued_funding": 0.0,
+             "entry_price": None, "unrealized_return_bps": 0.0,
+             "holding_minutes": 0, "accrued_funding_bps": 0.0,
              "drawdown": 0.0, "values_bps": values, "adverse_bps": risk}]
-    # Synthetic open positions are constructed only from the preceding 15 minutes.
-    prev = t-15*M
-    if not complete(bars, marks, prev, t):
-        return rows
-    past = funding.between(prev, t)
-    if past is None:
-        return rows
-    for side in (1,-1):
-        entry = bars[prev].open
-        _, _, stopped = exit_at(bars, prev, t, side, entry)
-        if stopped:
+    # Simulate surviving positions with several ages so HOLD/CLOSE is not learned
+    # only from a position opened at the immediately preceding decision.
+    for age in HOLDING_AGES_MINUTES:
+        start = t-age*M
+        if not complete(bars,marks,start,t):
             continue
-        qty = notional/entry
-        accrued = funding.cash(past,side,qty)
-        equity = 1-notional*FEE + side*qty*(current-entry) + accrued
-        if equity <= 0:
+        past = funding.between(start,t)
+        if past is None:
             continue
-        peak = 1.0
-        for u in range(prev,t,M):
-            paid = funding.between(prev,u+M)
-            if paid is None:
-                peak = None
-                break
-            peak = max(peak, 1-notional*FEE + side*qty*(marks[u][3]-entry)
-                       + funding.cash(paid,side,qty))
-        if peak is None:
-            continue
-        # Existing position has a stop anchored to its original entry.
-        when, price, _ = exit_at(bars, t, end, side, entry)
-        future = funding.between(t, when)
-        if future is None:
-            continue
-        hold = (side*qty*(price-current) - qty*price*FEE + funding.cash(future,side,qty))/equity*10_000
-        close_price = bars[t].open
-        close = (side*qty*(close_price-current) - qty*close_price*FEE)/equity*10_000
-        adverse = max((max(0.0, side*(current-(marks[u][2] if side == 1 else marks[u][1])))
-                       for u in range(t,when,M)), default=0.0) * qty/equity*10_000
-        rows.append({"position_side": side, "equity": equity, "position_notional": qty*current,
-                     "entry_price": entry, "holding_minutes": 15, "accrued_funding": accrued,
-                     "drawdown": max(0.0, 1-equity/peak),
-                     "values_bps": {"HOLD": hold, "CLOSE": close},
-                     "adverse_bps": {"HOLD": adverse, "CLOSE": 0.0}})
+        for side in (1,-1):
+            entry = bars[start].open
+            _, _, stopped = exit_at(bars,start,t,side,entry)
+            if stopped:
+                continue
+            qty = notional/entry
+            accrued = funding.cash(past,side,qty)
+            equity = 1-notional*FEE + side*qty*(current-entry) + accrued
+            if equity <= 0:
+                continue
+            peak = 1.0
+            for u in range(start,t,M):
+                paid = funding.between(start,u+M)
+                if paid is None:
+                    peak = None
+                    break
+                peak = max(peak,1-notional*FEE + side*qty*(marks[u][3]-entry)
+                           + funding.cash(paid,side,qty))
+            if peak is None:
+                continue
+            when,price,_ = exit_at(bars,t,end,side,entry)
+            future = funding.between(t,when)
+            if future is None:
+                continue
+            hold = (side*qty*(price-current)-qty*price*FEE
+                    +funding.cash(future,side,qty))/equity*10_000
+            close_price = bars[t].open
+            close = (side*qty*(close_price-current)-qty*close_price*FEE)/equity*10_000
+            adverse = max((max(0.0,side*(current-(marks[u][2] if side==1 else marks[u][1])))
+                           for u in range(t,when,M)),default=0.0)*qty/equity*10_000
+            rows.append({"position_side":side,"equity":equity,"position_notional":qty*current,
+                         "entry_price":entry,"unrealized_return_bps":side*(current/entry-1)*10_000,
+                         "holding_minutes":age,"accrued_funding_bps":accrued/equity*10_000,
+                         "drawdown":max(0.0,1-equity/peak),
+                         "values_bps":{"HOLD":hold,"CLOSE":close},
+                         "adverse_bps":{"HOLD":adverse,"CLOSE":0.0}})
     return rows
 
 
@@ -254,10 +259,11 @@ def main():
     subprocess.run([sys.executable,str(Path(__file__).with_name("laya_v1_features.py")),
                     "--state-db",str(db_path),"--output-dir",str(feature_dir),
                     "--min-valid-fraction","0.5"],check=True)
-    splits, validation_times = {}, []
+    splits = {}
     for split in ("train","validation","sealed_forward"):
         count = Counter()
         winners = Counter()
+        holding_ages = Counter()
         first = last = None
         with (feature_dir/f"{split}_features.jsonl").open() as inp, (args.output/f"{split}_labels.jsonl").open("w") as out:
             for line in inp:
@@ -279,33 +285,30 @@ def main():
                     raise ValueError("eligible decision has no flat state")
                 count["state_rows"] += len(rows)
                 for row in rows:
+                    holding_ages[str(row["holding_minutes"])] += 1
                     values = row["values_bps"]
                     legal = {"LONG","SHORT","HOLD"} if row["position_side"] == 0 else {"HOLD","CLOSE"}
                     if set(values) != legal or not all(math.isfinite(x) for x in values.values()):
                         raise ValueError("invalid action values")
                     winner = max(values,key=lambda x:(values[x],x == "HOLD"))
                     winners[f"{row['position_side']}:{winner}"] += 1
-                if split == "validation":
-                    validation_times.append(t)
                 out.write(json.dumps({"decision_time_ms":t,"states":rows},separators=(",",":"),allow_nan=False)+"\n")
-        splits[split] = {**count,"first_ms":first,"last_ms":last,"best_actions":dict(winners)}
+        splits[split] = {**count,"first_ms":first,"last_ms":last,"best_actions":dict(winners),
+                         "simulated_position_age_rows":dict(holding_ages)}
     for a,b in (("train","validation"),("validation","sealed_forward")):
         if splits[a]["last_ms"] is not None and splits[b]["first_ms"] is not None:
             if splits[a]["last_ms"]+H > splits[b]["first_ms"]:
                 raise ValueError("split forward horizons overlap")
-    results = {"flat":{"trades":0,"net_return_pct":0.0,"max_drawdown_pct":0.0,"turnover":0.0},
-               "long":baseline(validation_times,1,bars,marks,funding),
-               "short":baseline(validation_times,-1,bars,marks,funding)}
     report = {"event":"v1_complete_dataset_audit","ingest":ingest["canonical"],"merge":merged,
               "usdm_minutes":len(bars),"mark_minutes":len(marks),"funding_settlements":len(funding.times),
-              "splits":splits,"validation_baselines":results,
+              "splits":splits,"validation_baselines":"not evaluated; this run checks basic action-value learning, not profitability",
               "assumptions":{"stop_bps_candidate":STOP_BPS,"fee_bps_per_side":10,"slippage_bps_per_side":5,
                              "risk_per_trade":0.005,"leverage_cap":2,"daily_loss_limit":0.02,
                              "drawdown_soft":0.10,"drawdown_hard":0.15,
-                             "funding_max_gap_hours":8,"position_state":"flat or 15-minute synthetic position",
+                             "funding_max_gap_hours":8,"position_state":"flat plus surviving synthetic positions aged 15, 30, 60, 120, or 240 minutes",
                              "label":"1h net account bps, hypothetical terminal exit cost; stop can exit earlier",
                              "stop":"contract OHLC, gap at open; intraminute order unknown",
-                             "baseline":"nonoverlapping 1h trades on validation, minute mark equity",
+                             "baseline":"profitability not evaluated in this learning run",
                              "sealed":"coverage only; no outcome labels or returns calculated",
                              "availability":"historical exchange time; no live receive-time evidence"}}
     write_json(args.output/"dataset-report.json",report)

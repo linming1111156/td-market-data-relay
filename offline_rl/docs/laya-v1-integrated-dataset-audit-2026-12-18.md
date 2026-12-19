@@ -7,7 +7,7 @@ Kaggle notebook v43 completed data merge, feature creation, action-value labels,
 - Existing captures: 7,263 archived inputs were checked in the earlier source audit; their raw SHA checks matched and no archives were unreadable.
 - USDM 1m: 53,203 capture bars plus 1,146 missing historical bars, total 54,349. Of 52,887 overlapping historical rows, none conflicted. One minute remains absent (2026-12-18 02:16 UTC).
 - Mark price 1m: latest historical pull returned 54,350 minutes and filled the previously missing current-day interval. No price conflicts.
-- Finalized Funding: reused 113 real BTCUSDT settlements retained in Kaggle notebook v28 output. A fresh request in v43 returned HTTP 451, so labels used the retained response-derived records instead of treating the failure as zero.
+- Finalized Funding: 113 real BTCUSDT settlements, preserved as a separate, versioned Kaggle input. A collection attempt can return HTTP 451; missing settlements are masked rather than treated as zero.
 - Spot remains empty and is excluded from V1. Historical mark candles are OHLC and do not supply contemporaneous live receive-time evidence.
 
 ## Features, labels, and split counts
@@ -45,6 +45,26 @@ Reviewed the sizing, fee/slippage, funding cashflow, stop-fill, minute mark-to-m
 
 This supports that the weak result is present in the emitted validation values under the selected assumptions, rather than an obvious unit or double-fee bug. It does not prove a general market effect: this is one short validation period, actual fees/slippage were not observed, the stop is still a candidate, and the fixed-direction replay has no per-trade component ledger for an independent full trade-by-trade reproduction. Treat the result as a credible warning that fixed Long/Short lose on this split, not as a final strategy verdict.
 
-The separate historical backfill output is reproducible, but the original V1 notebook has not yet been updated to mount it as a durable versioned input. Kaggle v43 holds the integrated SQLite, features, masks, labels, and report. Before training, review the stop/fill model, preserve source provenance in a published Kaggle input, and rerun the same coverage audit against that frozen input. Keep the remaining missing USDM minute and any Funding-uncovered windows masked.
+At the time of this audit, the separate historical output was not yet a durable input. It has since been published as a private, versioned Kaggle dataset and used in notebook v46. Keep the remaining missing USDM minute and any Funding-uncovered windows masked.
 
-Reproduction entry point: [integrated V1 preparation](../scripts/laya_v1_prepare_complete.py). Full outputs remain in Kaggle notebook v43; the notebook is restored to v44.
+Reproduction entry point: [integrated V1 preparation](../scripts/laya_v1_prepare_complete.py). Integrated data and first model outputs remain in Kaggle notebook v46.
+
+## First basic action-value training (2026-12-19)
+
+Kaggle private input `minglinl99/laya-usdm-historical-backfill-20261219` now holds the historical USDM candles, mark candles, finalized Funding rows, and their source reports. It is attached to the existing V1 notebook; no new notebook was created.
+
+Notebook v46 trained a random-initialized 76,932-parameter temporal action-value model on Tesla T4. The 100 bps stop, 10 bps per-side fee, and 5 bps per-side slippage were fixed for this run. Synthetic open positions covered 15, 30, 60, 120, and 240 minute ages, subject to complete market/mark/Funding coverage and survival of the stop. This run did not score profitability and did not train on or evaluate sealed-forward outcomes.
+
+| Measure | Result |
+| --- | ---: |
+| Train state rows | 20,132 |
+| Validation state rows | 5,430 |
+| Epochs / best epoch | 14 / 7 |
+| Validation action-value MAE | 21.90 bps |
+| Constant-zero value MAE | 25.26 bps |
+| Teacher best-action match | 49.08% |
+| Position-type majority-action reference | 50.35% |
+
+The model reduced value MAE by about 13% versus predicting zero for every legal action, but its best-action match was below the simple position-type majority reference. Its predicted choices were heavily concentrated on Flat-Hold and Short-Close. So this run proves GPU training and value regression work end to end; it does not yet show that the model has learned reliable open/hold/close preferences. Profitability remains unevaluated as requested.
+
+The checkpoint and full run report remain in Kaggle notebook v46 output under `laya-v1-basic-action-run/initial_model/`. GPU quota changed from 30.00h remaining to 29.87h remaining (0.13h used).
