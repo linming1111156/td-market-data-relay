@@ -109,7 +109,7 @@ Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rol
 | --- | --- | --- | --- |
 | 1. 价值头诊断与设计 | 核对旧输出、checkpoint、标签、执行成本、数据分割；冻结新 `Q(s,a,z)`/PPO 接口 | checkpoint 可读取但保留原件；标签/成本/时间窗口解释一致；列出 unresolved 项 | 代码/文档审查已完成；远端 checkpoint 文件 hash 尚未检查，回放与 episode 规则未通过 |
 | 2. 价值头改造与独立验证 | 新模型类/权重转换，不改旧格式；先冻结 Transformer，只训练新 Actor/Critic 头；不启动市场训练 | PPO 组件检查通过；旧模型可复现；Q 初始化误差可解释；无 held-out 读入 | 本地 Actor-Critic/PPO 原语已实现并通过 3 项合成张量测试；尚未连接市场环境、远端 checkpoint 或训练 |
-| 3. RL 环境与多 Agent 采集 | 冻结唯一 Laya 环境，Agent 用同一权重快照、独立 seed 采轨迹 | 账本/风险/缺口/Funding 单步核对通过；重复市场时段正确计数；轨迹全标 policy version | 收集器与版本/时间计数检查已实现并通过合成环境检查；仍被真实 Laya PPO 环境阻塞。旧 `laya_v1_action_replay.py` 是 Validation 确定性回放，未提供 Train 环境、连续仓位采样执行、PPO transitions 或可验证的权益增量奖励接口；禁止直接喂给 PPO |
+| 3. RL 环境与多 Agent 采集 | 冻结唯一 Laya 环境，Agent 用同一权重快照、独立 seed 采轨迹 | 账本/风险/缺口/Funding 单步核对通过；重复市场时段正确计数；轨迹全标 policy version | 新 `laya_v1_env.py` 已接 Train 特征和 market/mark/Funding ledger，收集脚本已连上；12 项合成检查通过。Kaggle version 74 已提交但仍 QUEUED，真实 Train 窗口计数/rollout 未返回；未启动参数训练 |
 | 4. Actor-Critic 与 PPO | GPU 集中 Learner；当前 policy rollout only；checkpoint 新路径保存 | PPO ratio/GAE/mask 单测通过；复现相同 seed 输出；KL/clip 等诊断可用 | 未开始 |
 | 5. 小规模训练与严格时间外评估 | 少量更新和新鲜封存窗一次性评估 | 多 seed/episode 报告不泄漏；与监督模型/flat 同窗对照且满足风险约束 | 未开始；等待数据、环境和 OOS 依赖 |
 
@@ -120,7 +120,17 @@ Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rol
 - 已运行 PPO 原语与 rollout 单测：5 项通过。它们验证采样可重算、策略版本隔离、episode 完整性和重复时间计数；不代表真实行情模拟账本正确。
 - Kaggle 只读状态核查：现有 `minglinl99/laya-market-action-transformer-v1` 为 `COMPLETE`；日志没有当前训练运行证据。官方 GPU quota 查询时间为 2026-12-19（本地时区），剩余 28.25h / 30h，刷新时间 2026-12-26 00:00 UTC。检查未提交 notebook 或启动任务。
 - 当前工作区没有本地模型 checkpoint、Train feature、USDM/mark 数据库或 Funding 文件，因此无法执行真实市场 rollout。Kaggle notebook 现有输入 metadata 指向市场数据集，但实际 checkpoint 是否仍挂载、版本及 Train feature 产物尚未实证。
-- **训练门仍关闭**：旧 Validation replay 不可充当 PPO 环境；必须先把 Laya Train split 接入统一的动作/风险/成交/Funding/缺口账本，核对每步 reward 等于规定的成本后权益变化，并以单 Agent 小窗核对后再多 Agent 采集。当前只完成收集器协议与合成检查，没有真实市场训练前通过结论。
+- 当时训练门未通过的原因是旧 Validation replay 不能充当 PPO 环境；本轮已新增 Train-only 环境并通过合成账本核对。训练门仍关闭，等待 Kaggle version 74 对真实 Train 行情/Funding coverage 和多 Agent 诊断轨迹完成运行与日志检查。
+
+## 2026-12-19 Laya Train 账本接入与规则核对
+
+- 新增 `offline_rl/scripts/laya_v1_env.py`，只读取 `train_features.jsonl`，按 15 分钟步进，使用 `market.sqlite` 的 USDM OHLC、mark-price CSV 和 finalized Funding JSON。episode 使用完整 Train 决策窗口；要求窗口内每分钟 USDM 与 mark 均存在，并核对每个预期 8 小时 Funding 结算点。缺口窗口排除，不向前填价/补 Funding；episode 终点不能越过 Train 特征末端。
+- 成交规则沿用 100 bps 止损、每边手续费 10 bps + 滑点 5 bps，固定 0.5% 账户风险预算按 100 bps 止损距离定仓，连续头比例缩放名义额，2x 名义敞口封顶；UTC 日亏 2% 和回撤 15% 阻止新开仓。费用在开仓和退出各扣一次，Funding 使用真实结算 `markPrice` 与 rate。
+- Funding 在每个 15m transition 的结束边界、下一动作前入账：边界前已持仓则结算；正好在边界开仓不收该次 Funding；若下一动作选择 CLOSE，先结算再平仓，避免漏扣/漏收。
+- 止损按分钟 USDM high/low 触发。穿越止损价时用该分钟 open 作为更差成交价；否则用止损价。缺 USDM/mark 的分钟不模拟、不造价，窗口在采集前剔除。episode 最后持仓使用最后一分钟 USDM close 平仓并收费，不拿 mark close 伪装成交。
+- 每步奖励严格是 `(equity_after - equity_before) / initial_episode_equity`；账户权益按 mark-price 逐分钟更新，已包含费用、Funding、未实现/已实现盈亏。采集器再次核对奖励等于权益增量。
+- 12 项 PPO/rollout/environment 合成检查通过，覆盖 round-trip fee、Funding 边界与符号、缺口遮罩、止损 gap-through、episode 终止平仓和真实环境到 rollout 的接口。Kaggle version 74 运行仍是 `QUEUED`，Quota 28.25h 未变化；目前没有真实数据覆盖计数或 rollout 结果。
+- 未定义交易所维持保证金率和强平价。环境限制名义杠杆并在权益不大于零时停止并报错，不伪造强平；此项仍需在正式训练前补齐/明确。该检查仅用随机初始化快照验证输入和账本，不是模型表现基线；PPO optimizer steps 为 0，监督训练和 checkpoint 写入关闭。
 
 ## 文档审查结果
 
