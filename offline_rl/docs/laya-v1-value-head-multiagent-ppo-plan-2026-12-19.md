@@ -2,7 +2,7 @@
 
 ## 状态与边界
 
-本文件是当前 RL 改造的主设计文档，覆盖先前“三头 + 联合策略层”的方案。当前已新增隔离的 Actor-Critic/PPO 原语模块；未改旧监督模型实现、核心数据格式或 checkpoint，未启动市场训练。发现的标签、回放与时间切分问题必须先解决并记录，再进入小规模 PPO。
+本文件是当前 RL 改造的主设计文档，覆盖先前“三头 + 联合策略层”的方案。已新增隔离的 Actor-Critic/PPO 原语和同策略快照 rollout 收集器；未改旧监督模型实现、核心数据格式或 checkpoint，未启动市场轨迹采集或参数训练。发现的标签、回放与时间切分问题必须先解决并记录，再进入小规模 PPO。
 
 保留 Kaggle notebook `minglinl99/laya-market-action-transformer-v1` 及其监督学习权重作为基线和初始化来源。不要创建新的 GPU 项目，不覆盖原有训练产物；新实验使用新目录/新 run ID 和新文件名。
 
@@ -109,9 +109,18 @@ Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rol
 | --- | --- | --- | --- |
 | 1. 价值头诊断与设计 | 核对旧输出、checkpoint、标签、执行成本、数据分割；冻结新 `Q(s,a,z)`/PPO 接口 | checkpoint 可读取但保留原件；标签/成本/时间窗口解释一致；列出 unresolved 项 | 代码/文档审查已完成；远端 checkpoint 文件 hash 尚未检查，回放与 episode 规则未通过 |
 | 2. 价值头改造与独立验证 | 新模型类/权重转换，不改旧格式；先冻结 Transformer，只训练新 Actor/Critic 头；不启动市场训练 | PPO 组件检查通过；旧模型可复现；Q 初始化误差可解释；无 held-out 读入 | 本地 Actor-Critic/PPO 原语已实现并通过 3 项合成张量测试；尚未连接市场环境、远端 checkpoint 或训练 |
-| 3. RL 环境与多 Agent 采集 | 冻结唯一 Laya 环境，Agent 用同一权重快照、独立 seed 采轨迹 | 账本/风险/缺口/Funding 单步核对通过；重复市场时段正确计数；轨迹全标 policy version | 未开始；当前 simulator discrepancy 阻塞 |
+| 3. RL 环境与多 Agent 采集 | 冻结唯一 Laya 环境，Agent 用同一权重快照、独立 seed 采轨迹 | 账本/风险/缺口/Funding 单步核对通过；重复市场时段正确计数；轨迹全标 policy version | 收集器与版本/时间计数检查已实现并通过合成环境检查；仍被真实 Laya PPO 环境阻塞。旧 `laya_v1_action_replay.py` 是 Validation 确定性回放，未提供 Train 环境、连续仓位采样执行、PPO transitions 或可验证的权益增量奖励接口；禁止直接喂给 PPO |
 | 4. Actor-Critic 与 PPO | GPU 集中 Learner；当前 policy rollout only；checkpoint 新路径保存 | PPO ratio/GAE/mask 单测通过；复现相同 seed 输出；KL/clip 等诊断可用 | 未开始 |
 | 5. 小规模训练与严格时间外评估 | 少量更新和新鲜封存窗一次性评估 | 多 seed/episode 报告不泄漏；与监督模型/flat 同窗对照且满足风险约束 | 未开始；等待数据、环境和 OOS 依赖 |
+
+## 2026-12-19 rollout 接线与训练前检查
+
+- 新增 `offline_rl/scripts/laya_v1_rollout.py`：冻结并 hash 一份策略快照；不同 Agent 用独立 Torch RNG seed 和独立环境/账户，轨迹保存状态、下一状态、合法动作、提议动作/仓位、旧 log-prob/Q、执行结果、奖励和终止标记。收集前强制 `split=train`、明确环境版本与 `net_equity_delta` 奖励口径，并校验奖励等于按初始权益归一的净权益变化；汇总时拒绝混合 policy version/hash、非递增时间戳和不完整 episode。
+- 唯一市场决策时间与 Agent-step 分开计数；同一时点多个 Agent 仅算一个市场决策时间。rollout 输出只写新目录，拒绝覆盖已有 run。
+- 已运行 PPO 原语与 rollout 单测：5 项通过。它们验证采样可重算、策略版本隔离、episode 完整性和重复时间计数；不代表真实行情模拟账本正确。
+- Kaggle 只读状态核查：现有 `minglinl99/laya-market-action-transformer-v1` 为 `COMPLETE`；日志没有当前训练运行证据。官方 GPU quota 查询时间为 2026-12-19（本地时区），剩余 28.25h / 30h，刷新时间 2026-12-26 00:00 UTC。检查未提交 notebook 或启动任务。
+- 当前工作区没有本地模型 checkpoint、Train feature、USDM/mark 数据库或 Funding 文件，因此无法执行真实市场 rollout。Kaggle notebook 现有输入 metadata 指向市场数据集，但实际 checkpoint 是否仍挂载、版本及 Train feature 产物尚未实证。
+- **训练门仍关闭**：旧 Validation replay 不可充当 PPO 环境；必须先把 Laya Train split 接入统一的动作/风险/成交/Funding/缺口账本，核对每步 reward 等于规定的成本后权益变化，并以单 Agent 小窗核对后再多 Agent 采集。当前只完成收集器协议与合成检查，没有真实市场训练前通过结论。
 
 ## 文档审查结果
 

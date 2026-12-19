@@ -120,12 +120,17 @@ class LayaPPOActorCritic(nn.Module):
         return normal.log_prob(latent) - torch.log(z) - torch.log1p(-z)
 
     def sample(self, x: torch.Tensor, masks: torch.Tensor, portfolio: torch.Tensor,
-               legal: torch.Tensor):
+               legal: torch.Tensor, *, generator: torch.Generator | None = None):
         hidden, logits, mean, log_std, supervised_q = self(x, masks, portfolio)
         distribution = self._masked_categorical(logits, legal)
-        action = distribution.sample()
+        # Explicit generators keep agents independent even when collected in
+        # one process. Categorical.sample() and Normal.sample() use global RNG.
+        probs = distribution.probs
+        action = torch.multinomial(probs, 1, generator=generator).squeeze(-1)
         open_mask = (action == OPEN_ACTIONS[0]) | (action == OPEN_ACTIONS[1])
-        latent = torch.distributions.Normal(mean, log_std.exp()).sample()
+        noise = torch.randn(mean.shape, dtype=mean.dtype, device=mean.device,
+                            generator=generator)
+        latent = mean + log_std.exp() * noise
         size = torch.sigmoid(latent)
         size = torch.where(open_mask, size, torch.zeros_like(size))
         log_prob = distribution.log_prob(action)
