@@ -36,7 +36,7 @@ class RiskSpec:
     max_notional_equity_multiple: float = 2.0
     isolated_leverage: float = 2.0
     drawdown_budget_tiers: tuple[tuple[float, float], ...] = (
-        (0.05, 1.00), (0.10, 0.75), (0.15, 0.50),
+        (0.05, 0.75), (0.10, 0.50),
     )
 
     def __post_init__(self) -> None:
