@@ -55,6 +55,18 @@
 - Critic 显式接收状态、提议动作及开仓仓位比例，输出 `Q(s,a,z)`。旧四槽 value head 可作为 supervised warm start/蒸馏目标保留；不应把它改名后直接视作 PPO critic。PPO 的 critic 必须用 rollout 中同策略的回报更新。
 - Actor 联合动作 log-prob 为 `log π_action(a|s) + log π_size(z|s)`；HOLD/CLOSE 时不计 position log-prob。保存提议动作/比例、风险处理后执行动作/实际名义仓位，PPO ratio 对应提议概率，Critic/奖励反映风控器后的实际结果。
 
+## 当前不启用的交易规则
+
+| 规则 | 当前处理 |
+| --- | --- |
+| 预测收益必须超过固定 bps 才开仓 | 禁用；不得用预测值加开仓门槛 |
+| Critic/价值头预测为负就禁止开仓 | 禁用；Critic 数值不能 veto Actor 提议 |
+| 价值头独立 argmax 决定 Long/Short/Hold | 禁用；动作只由 Actor 的合法动作分布决定 |
+| 根据价值头预测手调交易阈值 | 禁用；只可在最终上线前的独立风控审查中评估，不能用于当前训练调参 |
+| 最大杠杆、保证金/强平、单笔风险、日亏损和回撤保护 | 保留；由独立风险控制器硬执行 |
+
+训练/研究日志可以记录预测值用于诊断，但不得用这些数值暗中阻止动作或缩放仓位。只有 PPO 与严格时间外评估完成后，最终上线审查才可单独讨论额外开仓过滤规则。
+
 ## PPO 多 Agent 数据流
 
 1. 中央 Learner 在一个更新周期固定策略参数快照 `policy_version`、监督初始化 hash、环境/风险/成本版本和数据时间窗。
