@@ -1,5 +1,8 @@
 # Laya V1 训练段信号与成本漂移诊断 — 2026-12-19
 
+> 历史记录：本文记录旧监督学习阶段的结果与当时建议；其中“下一步”已由当前 [价值头改造与多 Agent PPO 设计](laya-v1-value-head-multiagent-ppo-plan-2026-12-19.md) 取代。请勿把旧建议当作当前待办。
+
+
 ## 运行范围
 
 在既有 Kaggle notebook version 65 上完成，仅读取训练切分；没有训练模型、读取 validation/sealed-forward 或同步数据。version 64 因 notebook 单元换行损坏而在开始准备前报错；从已推送的干净版本恢复单元结构后，version 65 成功运行。此次诊断使用 2,105 条训练特征和 2,105 条标签，时间戳精确对应，未跳过样本。原始行情、准备数据与完整结果留在 Kaggle。

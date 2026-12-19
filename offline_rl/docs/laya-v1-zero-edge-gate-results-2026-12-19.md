@@ -1,5 +1,8 @@
 # Laya V1 zero-edge entry gate — 2026-12-19
 
+> 历史记录：本文记录旧监督学习阶段的结果与当时建议；其中“下一步”已由当前 [价值头改造与多 Agent PPO 设计](laya-v1-value-head-multiagent-ppo-plan-2026-12-19.md) 取代。请勿把旧建议当作当前待办。
+
+
 ## Run
 
 Kaggle notebook version 54 ran on Tesla T4 using the existing V1 notebook and fixed train/validation split. The same freshly trained checkpoint was replayed twice on the 721-step validation feature sequence: decision-only and a gate requiring the selected opening action's predicted value edge over HOLD to be greater than 0 bps. The sealed-forward split was not loaded. Official quota changed from 0.56h used / 29.44h remaining before submission to 0.67h used / 29.33h remaining after completion. Notebook version 55 then saved the gate as the default replay behavior without running again; the decision-only comparison now requires an explicit flag.

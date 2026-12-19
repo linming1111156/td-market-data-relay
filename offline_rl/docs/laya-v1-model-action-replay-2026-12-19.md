@@ -1,5 +1,8 @@
 # Laya V1 model driven action replay — 2026-12-19
 
+> 历史记录：本文记录旧监督学习阶段的结果与当时建议；其中“下一步”已由当前 [价值头改造与多 Agent PPO 设计](laya-v1-value-head-multiagent-ppo-plan-2026-12-19.md) 取代。请勿把旧建议当作当前待办。
+
+
 ## What ran
 
 - Reused the trained checkpoint from Kaggle V1 notebook version 46 (best epoch 7, 76,932 parameters). No model training was run in this replay.

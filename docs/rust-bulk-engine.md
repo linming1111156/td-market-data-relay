@@ -54,8 +54,10 @@ The same Rust engine exposes `laya-prepare`, invoked by
 decompresses Relay capture archives, builds chronologically separated
 train/evaluation JSONL, and writes a report and hash-bound manifest. Its
 `--prepare-only` path is data preparation; it does not load or fine-tune Laya.
-The fine-tuning inputs and output files are described in the
-[Laya GPU iteration roadmap](../offline_rl/docs/laya-iterative-tuning-roadmap.md).
+The current Laya value-head/PPO design and its simulator dependencies are
+described in the
+[Laya PPO roadmap](../offline_rl/docs/laya-iterative-tuning-roadmap.md). This
+Rust preparation path is not itself a PPO trainer.
 
 ## Performance and limits
 

@@ -1,5 +1,8 @@
 # Laya V1 decision/value head alignment check — 2026-12-19
 
+> 历史记录：本文记录旧监督学习阶段的结果与当时建议；其中“下一步”已由当前 [价值头改造与多 Agent PPO 设计](laya-v1-value-head-multiagent-ppo-plan-2026-12-19.md) 取代。请勿把旧建议当作当前待办。
+
+
 ## Run
 
 Kaggle V1 notebook version 53 repeated the fixed-seed decision-head training and 721-step validation replay, adding summaries that compare the decision logits with the legal action-value ranking and each entry proposal with its predicted value edge. It ran on Tesla T4. The sealed-forward split was not used for labels, predictions, or replay.

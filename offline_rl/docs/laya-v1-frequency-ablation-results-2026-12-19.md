@@ -1,5 +1,8 @@
 # Laya V1 四频率特征对照 — 2026-12-19
 
+> 历史记录：本文记录旧监督学习阶段的结果与当时建议；其中“下一步”已由当前 [价值头改造与多 Agent PPO 设计](laya-v1-value-head-multiagent-ppo-plan-2026-12-19.md) 取代。请勿把旧建议当作当前待办。
+
+
 ## 范围与方法
 
 Kaggle 原有 GPU notebook version 62 在 Tesla T4 上完成对照。本轮没有创建 notebook、同步新数据或打开 sealed-forward。只使用已有 train/validation 标签和特征；五组模型使用相同时间切分、标签、训练脚本和随机种子，分别使用全频率 `all`、单独 `1m`、`15m`、`1h`、`4h` 输入。另用全频率模型比较不加开仓门控、正净价值概率门控和预测边际大于 0 的回放。

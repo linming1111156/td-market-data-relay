@@ -1,5 +1,8 @@
 # Laya V1 1-hour label and feature audit — 2026-12-19
 
+> 历史记录：本文记录旧监督学习阶段的结果与当时建议；其中“下一步”已由当前 [价值头改造与多 Agent PPO 设计](laya-v1-value-head-multiagent-ppo-plan-2026-12-19.md) 取代。请勿把旧建议当作当前待办。
+
+
 ## Scope
 
 Kaggle notebook version 60 reran the existing data preparation on CPU and inspected only the train and validation feature/label files. It did not train or replay a model, synchronize new data, or open sealed-forward labels. Version 61 restores the existing notebook's GPU setting and normal training path, saved without running.

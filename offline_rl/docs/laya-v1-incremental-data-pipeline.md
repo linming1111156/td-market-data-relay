@@ -1,5 +1,7 @@
 # Laya V1 增量数据准备
 
+> 本文记录既有行情解析/特征产物格式与旧 notebook cell 顺序。末尾的旧训练推进建议不再适用；当前 PPO 任务先审查/冻结唯一环境，不按此文自动启动微调。见[当前 PPO 设计](laya-v1-value-head-multiagent-ppo-plan-2026-12-19.md)。
+
 这组 Python 模块用于 Kaggle 上的增量数据准备。只增量解压新归档；行情、SQLite 缓存和特征样本都留在 Kaggle。Spot 归档目前只有连接控制事件，且 Binance WebSocket 返回 HTTP 451，因此 V1 全程屏蔽 Spot 特征。
 
 ## 模块

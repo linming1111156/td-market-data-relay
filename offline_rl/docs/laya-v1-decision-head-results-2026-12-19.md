@@ -1,5 +1,8 @@
 # Laya V1 independent decision head — 2026-12-19
 
+> 历史记录：本文记录旧监督学习阶段的结果与当时建议；其中“下一步”已由当前 [价值头改造与多 Agent PPO 设计](laya-v1-value-head-multiagent-ppo-plan-2026-12-19.md) 取代。请勿把旧建议当作当前待办。
+
+
 ## Run
 
 The existing private Kaggle V1 notebook `minglinl99/laya-market-action-transformer-v1` version 52 trained a new model from random initialization on Tesla T4, then replayed the same 721 chronological validation decisions. The model has a separate legal-action decision head alongside the four-value regression head. The decision head was trained from the highest rule-generated legal value (HOLD wins ties); illegal logits were masked in its loss and before inference selection. No sealed labels or sealed replay were used.

@@ -1,5 +1,7 @@
 # Laya Kaggle 递归迭代：Shell 用法
 
+> 历史操作记录：本文命令面向旧 `laya-gpu-finetune` 的 RLCD/soft-ce 递归微调与 feedback 路线，不适用于当前 Laya Transformer PPO 任务。不要按本文的 `train` / `feedback` 示例启动新轮次。当前阶段与阻塞项见[价值头改造与多 Agent PPO 路线图](laya-iterative-tuning-roadmap.md)。
+
 ## 每轮代码是否相同
 
 每轮的执行骨架相同：同步 Relay → 准备切分 → 在固定 GPU notebook 运行受控 GPU 对照 → 冻结评估 → 将成熟真实 outcome 和逐样本预测追加到累计数据集。真正会变的是累计数据集版本、新 Relay capture、水位、上一轮 feedback ID、额度和评估结果。

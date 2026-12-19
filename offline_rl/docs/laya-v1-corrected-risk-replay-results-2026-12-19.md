@@ -1,5 +1,8 @@
 # Laya V1 修正风险档位后的验证回放 — 2026-12-19
 
+> 历史记录：本文记录旧监督学习阶段的结果与当时建议；其中“下一步”已由当前 [价值头改造与多 Agent PPO 设计](laya-v1-value-head-multiagent-ppo-plan-2026-12-19.md) 取代。请勿把旧建议当作当前待办。
+
+
 ## 运行方式
 
 Kaggle 原有 GPU notebook version 66 成功完成，模型在 Tesla T4 上训练，运行约 389 秒；GPU quota 从 1.35h 增至 1.46h（本轮约 0.11h），剩余 28.54h。Kaggle 不能从 version 62 运行环境直接取回 checkpoint，因此按相同训练/验证切分、全频率配置、固定 seed `20261219` 和相同训练参数重建单个全频率模型，再按修正的风险档位回放。version 66 不代表从历史 checkpoint 文件直接加载；它的最佳 epoch、训练轮数和验证指标与 version 62 完全一致，符合固定种子的复现结果。

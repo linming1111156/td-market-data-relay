@@ -1,5 +1,7 @@
 # USDM 历史标记价格 1m 补数
 
+> 历史快照：本文记录 2026-12-18 当时的拉取结果与未接入状态；后续数据合并情况见[综合数据审计](laya-v1-integrated-dataset-audit-2026-12-18.md)。不要把此处的缺口数当作当前数据版本的覆盖统计。
+
 Kaggle notebook v30 从 Binance 官方历史归档获取 BTCUSDT 标记价格 1m K线，输出在 `laya-mark-price-backfill/usdm-mark-price-1m.csv`，来源和缺口见同目录 `mark-backfill-report.json`。
 
 - 范围：2026-11-10 11:27 至 2026-12-18 05:17 UTC（右端不含）。

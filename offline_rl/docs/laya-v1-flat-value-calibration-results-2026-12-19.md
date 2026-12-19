@@ -1,5 +1,8 @@
 # Laya V1 flat-state value calibration — 2026-12-19
 
+> 历史记录：本文记录旧监督学习阶段的结果与当时建议；其中“下一步”已由当前 [价值头改造与多 Agent PPO 设计](laya-v1-value-head-multiagent-ppo-plan-2026-12-19.md) 取代。请勿把旧建议当作当前待办。
+
+
 ## What changed
 
 - **Kaggle version 56:** Anchored the flat-state HOLD value to 0 bps, matching its generated label exactly. Added validation summaries for predicted value, target value, bias, and MAE by position state and action. The unchanged default gate then requires an opening value above 0 bps.

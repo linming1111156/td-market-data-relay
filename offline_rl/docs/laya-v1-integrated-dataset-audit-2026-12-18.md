@@ -1,5 +1,8 @@
 # Laya V1 integrated data and baseline review
 
+> 历史记录：本文记录旧监督学习阶段的结果与当时建议；其中“下一步”已由当前 [价值头改造与多 Agent PPO 设计](laya-v1-value-head-multiagent-ppo-plan-2026-12-19.md) 取代。请勿把旧建议当作当前待办。
+
+
 Kaggle notebook v43 completed data merge, feature creation, action-value labels, and validation baselines. Notebook v44 restores the reusable data-preparation notebook without running it. No model training was started.
 
 ## Source coverage after merge

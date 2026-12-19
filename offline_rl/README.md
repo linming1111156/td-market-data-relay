@@ -1,5 +1,7 @@
 # Offline USD-M RL runner
 
+> This runner is a separate three-action REINFORCE research prototype. It is not the Laya multi-frequency Transformer PPO path and its model, rollout, ledger, and dataset contracts must not be mixed with Laya's. The current Laya design is documented in [`docs/laya-v1-value-head-multiagent-ppo-plan-2026-12-19.md`](docs/laya-v1-value-head-multiagent-ppo-plan-2026-12-19.md).
+
 This Python project is isolated from the Gateway Rust workspace. It consumes a
 verified Relay fixed Dataset and its verified causal feature artifact, trains
 only on the immutable Train window, and writes a hash-bound, create-only run
@@ -66,7 +68,8 @@ uv run td-market-data-rl verify-run \
   --features /data/td-market-data-usdm-rl-features/BTCUSDT-fixed-v1
 ```
 
-The policy is a three-action categorical REINFORCE model. The default
+The policy is a three-action categorical REINFORCE model. It is a separate
+prototype, not the current Laya PPO implementation. The default
 architecture is linear; `--architecture mlp_tanh8` selects a single 8-unit
 `tanh` hidden layer. Inputs are the selected factors plus current position
 measured in 0.001 BTC lots. The normalizer is fit on Train rows only. Decisions
@@ -155,10 +158,11 @@ new model-selection claim.
 
 ## Laya market tuning
 
-The earlier local Laya Validation experiments and run commands are retired.
-The current Kaggle T4 paired-loss workflow, command sequence, artifact schema,
-and implementation boundaries are documented in
-[`docs/laya-iterative-tuning-roadmap.md`](docs/laya-iterative-tuning-roadmap.md).
+The earlier local Laya validation experiments and Kaggle paired-loss/recursive
+run commands are historical. The current value-head and multi-Agent PPO design,
+stage gates, and unresolved simulator/data dependencies are documented in
+[`docs/laya-iterative-tuning-roadmap.md`](docs/laya-iterative-tuning-roadmap.md)
+and [`docs/laya-v1-value-head-multiagent-ppo-plan-2026-12-19.md`](docs/laya-v1-value-head-multiagent-ppo-plan-2026-12-19.md).
 
 ## Compare with frozen baselines
 

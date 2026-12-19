@@ -1,0 +1,108 @@
+# Laya V1 价值头与多 Agent PPO 设计审查 — 2026-12-19
+
+## 状态与边界
+
+本文件是当前 RL 改造的主设计文档，覆盖先前“三头 + 联合策略层”的方案。当前只完成代码审查和设计；未改模型、数据格式或 checkpoint，未启动训练。发现的标签、回放与时间切分问题必须先解决并记录，再进入小规模 PPO。
+
+保留 Kaggle notebook `minglinl99/laya-market-action-transformer-v1` 及其监督学习权重作为基线和初始化来源。不要创建新的 GPU 项目，不覆盖原有训练产物；新实验使用新目录/新 run ID 和新文件名。
+
+## 第一阶段：代码与数据审查
+
+### Laya Transformer 路径
+
+- 原 Kaggle notebook 的本地源为 `kaggle/laya-market-action-transformer-v1/laya-market-action-transformer-v1.ipynb`。当前源含 10 个 cell，数据准备、监督训练、模型驱动顺序回放分段保存。
+- `offline_rl/scripts/laya_v1_train_action_decision.py` 保留四频率 Transformer 和账户状态输入。现有 `value_head` 一次输出四个合法动作槽位的数值，因此它已经是**按动作索引的状态价值向量**；但它没有显式 action/position 输入，也没有 PPO critic 的策略回报目标。监督标签是固定规则模拟得到的一小时成本后价值，不能直接等同于当前策略下的长期 `Qπ`。
+- 监督训练器另外有动作分类头和正净值辅助分类头。当前 replay 只按选择的动作来源取值，环境状态和风控在 Python 顺序回放中维护。
+- 本地仓库没有发现可加载的 Laya `model.pt` / `.pth` / `.ckpt` 文件。官方 CLI 只读查询显示原 Kaggle notebook 状态为 `COMPLETE`；日志记录 Tesla T4 上完成 v70 训练，模型目录按 notebook 源设置为 `/kaggle/working/laya-v1-basic-action-run/decision_head_value_ranked_all/`，包含 `model.pt` 与 `training-report.json`。本轮没有下载 Kaggle outputs，因此尚未核对远端 checkpoint 的文件存在性、参数 hash 或逐层映射；开始改造前要在 Kaggle 内列出并复制/保留该 checkpoint，再核对其 schema 和训练报告。
+- 最近日志中的 v70 诊断策略由价值头 argmax，在 721 个验证决策上全 HOLD。该结果只说明旧回放分支没有开仓，不作为新 PPO 的基线指标。Kaggle notebook 当前 `COMPLETE`，不表示本轮启动过训练。
+
+### 标签、市场数据与成本口径
+
+- `offline_rl/scripts/laya_v1_prepare_complete.py` 在每个 15 分钟决策时点，为空仓生成 LONG/SHORT/HOLD 价值，为模拟持仓生成 HOLD/CLOSE 价值。主要标签期限是一小时；LONG/SHORT 使用候选 100 bps 止损、按权益 0.5% 风险预算确定仓位，HOLD 不强制一小时平仓。
+- 成本假设为手续费每边 10 bps、滑点每边 5 bps；Funding 使用已验证的 finalized settlement。缺 Funding 或必要行情的窗口会遮罩。它们是研究假设，不是已观测实盘成本。
+- `offline_rl/scripts/laya_v1_replay.py` 冻结 2x 逐仓上限、单笔 0.5% 风险、日亏损 2%、5%/10% 回撤降档与 15% 停止开仓。
+- 标签中的持仓状态由历史片段构造，不等同于当时策略实际进入的状态；固定规则标签的止损由 1m OHLC 近似，若同一分钟路径未知，不能证明 stop fill 的真实先后与价格。
+- 15 分钟决策的一小时标签相互重叠；一轮约 2,105 个训练决策时点及旧审计记录中的 721 个验证决策时点是市场时段数量的量级。多个代理、多个候选动作、多个仓位和执行随机种子只增加 rollout 覆盖，不增加独立市场样本数。
+
+### 仓库内另一个 RL 原型
+
+`offline_rl/src/td_market_data_rl/learner.py` 当前是三档离散目标仓位 `(-1, 0, +1)` 的 REINFORCE 原型，搭配七个因子、逐分钟 ledger/Rust 回放和独立 role-plan。它没有 PPO、Critic 或 Laya 多频率 Transformer；其数据格式、动作空间、成交方式、账户规模与 Laya V1 风控不同。可借鉴它的逐分钟资金账本接口，但不得把它的旧 rollout 直接混进 Laya PPO，也不得把其模型或 run artifact 当作 Laya checkpoint。
+
+## 建议的模型结构
+
+```text
+1m / 15m / 1h / 4h + portfolio state
+                 │
+        现有多频率 Transformer
+                 │
+       ┌─────────┴──────────┐
+       │                    │
+ Action Actor         Position Actor
+ legal categorical    continuous Beta(0,1)
+ BUY/SELL/HOLD/CLOSE  + 25/50/75/100% aux bins
+       └─────────┬──────────┘
+                 │ sampled proposal (action, size)
+        independent risk controller
+                 │ executed action / notional
+        chronological market simulator
+                 │ reward and next state
+       action-conditioned Critic Q(s,a,size)
+```
+
+- 保留原 Transformer trunk 与监督模型。Actor 的动作头在当前账户状态下做合法动作 mask：空仓 BUY/SELL/HOLD；持仓 HOLD/CLOSE。V1 不加仓，反手必须先 CLOSE 再于后续决策重新开仓。
+- 仓位 Actor 只在 BUY/SELL 时采样连续比例；25/50/75/100% 是辅助分类分布与可解释诊断，不是把连续输出硬量化。风险控制器对提议做缩小或拒绝；模型输出不得覆盖仓位、杠杆、回撤或日亏损规则。
+- Critic 显式接收状态、提议动作及开仓仓位比例，输出 `Q(s,a,z)`。旧四槽 value head 可作为 supervised warm start/蒸馏目标保留；不应把它改名后直接视作 PPO critic。PPO 的 critic 必须用 rollout 中同策略的回报更新。
+- Actor 联合动作 log-prob 为 `log π_action(a|s) + log π_size(z|s)`；HOLD/CLOSE 时不计 position log-prob。保存提议动作/比例、风险处理后执行动作/实际名义仓位，PPO ratio 对应提议概率，Critic/奖励反映风控器后的实际结果。
+
+## PPO 多 Agent 数据流
+
+1. 中央 Learner 在一个更新周期固定策略参数快照 `policy_version`、监督初始化 hash、环境/风险/成本版本和数据时间窗。
+2. 每个 Agent 复制同一快照，仅使用独立可复现的 Python/NumPy/PyTorch/执行 RNG seed。Agent 拥有独立账户状态和 episode；同一 policy version 期间不更新权重。
+3. 每步记录 `(decision_time, state, legal_mask, proposed_action, proposed_size, old_log_prob, old_Q, executed_action, executed_notional, reward, next_state, terminated/truncated, policy_version, agent_id, seed)`。缺价/缺 Funding 按冻结环境规则遮罩或终止，不补零。
+4. Learner 只汇总**同一当前 policy version** 的完整 on-policy rollout；更新后旧 rollout 不进入下一次 PPO batch。PPO 的多个 epoch/mini-batch可在同一冻结 rollout 上使用 clipped ratio；不能在新策略版本继续收集前复用更早版本轨迹。
+5. Learner 在 GPU 上计算联合动作/仓位 PPO clipped policy loss、Critic 回归/GAE loss 和 entropy 项；每次更新保存 seed、policy hash、rollout manifest、损失、KL、clip fraction、梯度范数和新 checkpoint。各 Agent 并行采集不等于将同一行情复制成独立市场样本；统计置信区间按唯一决策时段/episode 聚类。
+
+## 标签定义与 Critic 目标
+
+监督初始化标签沿用现有冻结规则生成的成本后 `values_bps`，用于动作/价值 warm start 与 value-head 蒸馏；不得把这些反事实动作值当成实际 on-policy 轨迹，也不能把同一时点多动作值算成多条市场样本。
+
+正式 RL 每个 15 分钟 transition 的基础奖励建议定义为账户净权益增量：
+
+`r_t = (equity_after_t - equity_before_t) / initial_episode_equity`
+
+其中权益变化包括已实现/未实现标记盈亏、实际模拟成交成本、手续费、滑点和 finalized Funding，且每个现金流恰好记一次。累计奖励等于该 episode 的成本后净收益（按初始权益归一）。风险限制由环境硬执行；先不叠加任意的分类奖励、预测奖励或重复惩罚项。若要对 10% 软回撤加 reward penalty，需先单独冻结公式、尺度和评估指标，作为独立实验变量。
+
+Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rollout 的下一步采样动作构造 on-policy TD residual，再计算 GAE。开始实现前必须在有终态的数据窗验证：terminal/truncated 的 bootstrap 约定、缺口如何结束 episode、止损和风险暂停如何终止或维持状态、周期末是否强制清仓。若这些规则未定，不开始 PPO。
+
+## 严格时间外验证
+
+- 以唯一 UTC 决策时间及完整 episode 做连续时间切分；同一时点的所有 Agent、随机 seed、仓位与候选只能位于同一分区。不得随机按 row 切分。
+- 现有 Validation 已参与历史选模，不能再声称是全新 OOS；sealed-forward 历史段目前只有特征覆盖，未有完整标签。不得在架构/奖励调优阶段读取 sealed-forward outcome。需先确定一段新的、训练期完全未触及的成熟时间窗，等所有 1h outcome/Funding 成熟后冻结一次评估。
+- purge 至少覆盖 1h 监督目标；RL episode 不跨 Train/Validation/OOS 边界。归一化仅在 Train 拟合。多 Agent 同窗口视作相关 rollout，使用按时间块/episode 聚类的差值与不确定性报告。
+- 对照同一未触碰时间窗上的 always-flat、保留的监督模型（确定性和固定 seed 采样）、PPO warm start 与 PPO 更新模型。先比较成本后净收益、最大回撤硬门槛、日亏损违规、换手、尾部损失和动作/仓位分布；收益之外的分类分数不能单独判定 RL 改善。
+
+## 风险与暂停项
+
+1. **回放口径尚未统一**：Laya 标签/动作回放以 1m OHLC 和止损近似为主；独立 `td_market_data_rl` 使用下一分钟 aggregate-trade VWAP、参与率限制、清算模型及另一套仓位。必须先选定并审查 Laya PPO 的唯一环境实现，逐笔核对成本、Funding、mark/成交价、止损 gap fill 与权益账本。
+2. **成本不是实测**：10/5 bps 为固定假设，缺乏本策略的真实成交证据。至少做冻结的基准成本与保守滑点敏感性报告；不能让成本参数在验证集调优。
+3. **标签与 Critic 语义不同**：旧 `values_bps` 是一小时固定动作反事实价值；RL Critic 预测当前策略下多步回报。需要新 head/损失和旧 checkpoint 权重映射，禁止原地覆盖。
+4. **状态分布和样本量**：synthetic holding states 与真实策略 rollout 状态分布不同；多 Agent 扩大探索但不增加市场时段。需报告唯一决策时间数和轨迹数两套计数。
+5. **PPO on-policy 保证**：任何 rollout 都绑定 `policy_version`；版本不符即从 PPO batch 排除。监督轨迹、旧策略输出、反事实 replay 只能用作初始化/单独监督，不得冒充当前 on-policy 数据。
+6. **严格 OOS 尚未建立**：历史 validation 已复用，sealed-forward 尚无标签，不能用其调奖励或挑 checkpoint；正式判断前需有新的封存时间窗。
+
+## 阶段门
+
+| 阶段 | 工作 | 通过条件 | 当前状态 |
+| --- | --- | --- | --- |
+| 1. 价值头诊断与设计 | 核对旧输出、checkpoint、标签、执行成本、数据分割；冻结新 `Q(s,a,z)`/PPO 接口 | checkpoint 可读取但保留原件；标签/成本/时间窗口解释一致；列出 unresolved 项 | 代码/文档审查已完成；远端 checkpoint 文件 hash 尚未检查，回放与 episode 规则未通过 |
+| 2. 价值头改造与独立验证 | 新模型类/权重转换，不改旧格式；训练段做 action-conditioned critic 监督/蒸馏与数值验证 | 旧模型可复现；新旧预测映射误差可解释；无 held-out 读入 | 未开始 |
+| 3. RL 环境与多 Agent 采集 | 冻结唯一 Laya 环境，Agent 用同一权重快照、独立 seed 采轨迹 | 账本/风险/缺口/Funding 单步核对通过；重复市场时段正确计数；轨迹全标 policy version | 未开始；当前 simulator discrepancy 阻塞 |
+| 4. Actor-Critic 与 PPO | GPU 集中 Learner；当前 policy rollout only；checkpoint 新路径保存 | PPO ratio/GAE/mask 单测通过；复现相同 seed 输出；KL/clip 等诊断可用 | 未开始 |
+| 5. 小规模训练与严格时间外评估 | 少量更新和新鲜封存窗一次性评估 | 多 seed/episode 报告不泄漏；与监督模型/flat 同窗对照且满足风险约束 | 未开始；等待数据、环境和 OOS 依赖 |
+
+## 文档审查结果
+
+- 当前路线：本文件与 [迭代路线图](laya-iterative-tuning-roadmap.md)。旧的“三头 + 联合策略层”稿件 [V1 头部方案](laya-v1-action-and-position-head-plan-2026-12-19.md) 作为上一轮设计记录保留，由 PPO Actor-Critic 方案取代。
+- `laya-kaggle-shell-workflow.md` 仍描述旧 RLCD/soft-ce 递归微调和 feedback 流程，不能用于新 PPO；仅保留为旧流程操作记录。
+- V1 训练、回放、标签、数据覆盖和 head 冲突报告均为历史证据；其中旧“下一步”文字不再是当前待办。源数据 backfill/coverage 报告只记录当时检查结果，仍须按实际 Kaggle input version 解释。
+- `offline_rl/README.md` 与 `src/td_market_data_rl` 描述另一套三动作 REINFORCE 工具，不是本 Laya PPO 的实现。没有发现任何本地模型 checkpoint 文件；Kaggle checkpoint 留在远端，本阶段未下载或改写。
