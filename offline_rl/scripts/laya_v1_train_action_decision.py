@@ -20,6 +20,7 @@ ACTION_INDEX = {name: i for i, name in enumerate(ACTION_NAMES)}
 POSITION_NAMES = {0: "FLAT", 1: "LONG", -1: "SHORT"}
 MAX_TOKENS = 60
 PORTFOLIO_FIELDS = 7
+TIME_BLOCK_MS = 2 * 24 * 60 * 60 * 1000
 
 
 def best_legal_action(values: dict[str, float]) -> int:
@@ -31,7 +32,10 @@ def best_legal_action(values: dict[str, float]) -> int:
 
 
 class Rows(Dataset):
-    def __init__(self, feature_path: Path, label_path: Path):
+    def __init__(self, feature_path: Path, label_path: Path, frequency_mode: str = "all"):
+        if frequency_mode not in ("all", *FREQUENCIES):
+            raise ValueError(f"unknown frequency mode: {frequency_mode}")
+        self.frequency_mode = frequency_mode
         features = {}
         with feature_path.open() as stream:
             for line in stream:
@@ -40,6 +44,7 @@ class Rows(Dataset):
         self.x, self.masks, self.states = [], [], []
         self.targets, self.legal, self.best_actions, self.position_sides = [], [], [], []
         self.positive_targets, self.positive_legal = [], []
+        self.sample_times = []
         self.decision_times = set()
         for line in label_path.open():
             label = json.loads(line)
@@ -51,6 +56,8 @@ class Rows(Dataset):
                 x = np.zeros((4, MAX_TOKENS, 8), dtype=np.float32)
                 masks = np.zeros((4, MAX_TOKENS), dtype=np.bool_)
                 for i, name in enumerate(FREQUENCIES):
+                    if frequency_mode != "all" and name != frequency_mode:
+                        continue
                     for j, (vector, valid) in enumerate(zip(feature["frequencies"][name],
                                                               feature["attention_masks"][name], strict=True)):
                         if valid and vector is not None:
@@ -95,6 +102,7 @@ class Rows(Dataset):
                 self.position_sides.append(position_side)
                 self.positive_targets.append(positive_target)
                 self.positive_legal.append(positive_legal)
+                self.sample_times.append(int(label["decision_time_ms"]))
         if not self.x:
             raise ValueError(f"no usable rows from {feature_path} / {label_path}")
 
@@ -107,7 +115,8 @@ class Rows(Dataset):
                 torch.from_numpy(self.legal[index]), torch.tensor(self.best_actions[index]),
                 torch.tensor(self.position_sides[index]),
                 torch.from_numpy(self.positive_targets[index]),
-                torch.from_numpy(self.positive_legal[index]))
+                torch.from_numpy(self.positive_legal[index]),
+                torch.tensor(self.sample_times[index], dtype=torch.int64))
 
 
 class ActionDecisionNet(nn.Module):
@@ -169,9 +178,13 @@ def binary_rank_metrics(observations):
     negatives = len(observations) - positives
     prevalence = positives / max(len(observations), 1)
     base_brier = prevalence * (1.0 - prevalence)
+    brier = (sum((probability - label) ** 2 for probability, label in observations) /
+             max(len(observations), 1))
+    mean_probability = (sum(probability for probability, _ in observations) / max(len(observations), 1))
     if not positives or not negatives:
         return {"roc_auc": None, "average_precision": None, "base_rate_average_precision": prevalence,
-                "positive_prevalence": prevalence, "base_rate_brier": base_brier}
+                "positive_prevalence": prevalence, "base_rate_brier": base_brier,
+                "brier": brier, "mean_probability": mean_probability}
     ordered = sorted(observations, key=lambda row: row[0])
     positive_rank_sum = 0.0
     index = 0
@@ -198,7 +211,8 @@ def binary_rank_metrics(observations):
         index = end
     return {"roc_auc": auc, "average_precision": average_precision,
             "base_rate_average_precision": prevalence, "positive_prevalence": prevalence,
-            "base_rate_brier": base_brier}
+            "base_rate_brier": base_brier, "brier": brier,
+            "mean_probability": mean_probability}
 
 
 def evaluate(model, loader, device):
@@ -209,13 +223,15 @@ def evaluate(model, loader, device):
     decision_value_counts = Counter()
     sign_counts = {name: Counter() for name in ("LONG", "SHORT")}
     sign_observations = {name: [] for name in ("LONG", "SHORT")}
+    sign_time_observations = {name: defaultdict(list) for name in ("LONG", "SHORT")}
+    first_decision_ms = min(loader.dataset.sample_times)
     sign_brier_sum = sign_bce_sum = sign_count = 0.0
     regret_by_pos = defaultdict(list)
     margin_by_pos = defaultdict(list)
     value_predictions = defaultdict(list)
     value_targets = defaultdict(list)
     with torch.no_grad():
-        for x, masks, state, target, legal, best_action, position_side, positive_target, positive_legal in loader:
+        for x, masks, state, target, legal, best_action, position_side, positive_target, positive_legal, decision_time_ms in loader:
             x, masks, state, target, legal, best_action, position_side, positive_target, positive_legal = (
                 v.to(device) for v in (x, masks, state, target, legal, best_action, position_side,
                                        positive_target, positive_legal))
@@ -265,7 +281,16 @@ def evaluate(model, loader, device):
                         counts["positive_labels"] += actual
                         counts["predicted_positive"] += predicted
                         counts["true_positive"] += int(actual and predicted)
-                        sign_observations[("LONG", "SHORT")[index]].append((float(probs[index]), actual))
+            for probs, labels, active, timestamp in zip(
+                    positive_probs.cpu().tolist(), positive_target.cpu().tolist(), positive_legal.cpu().tolist(),
+                    decision_time_ms.tolist(), strict=True):
+                block = (int(timestamp) - first_decision_ms) // TIME_BLOCK_MS
+                for index, enabled in enumerate(active):
+                    if enabled:
+                        action = ("LONG", "SHORT")[index]
+                        observation = (float(probs[index]), int(labels[index] >= 0.5))
+                        sign_observations[action].append(observation)
+                        sign_time_observations[action][block].append(observation)
     position_accuracy = {}
     for side, targets in target_by_pos.items():
         total = sum(targets.values())
@@ -296,12 +321,18 @@ def evaluate(model, loader, device):
                          for a in ("LONG", "SHORT") if a in flat_entries) / max(flat_open_count, 1))
     positive_metrics = {}
     for action, counts in sign_counts.items():
+        time_blocks = {}
+        for block, observations in sorted(sign_time_observations[action].items()):
+            time_blocks[str(block)] = {"first_bucket_offset_ms": block * TIME_BLOCK_MS,
+                                       "examples": len(observations),
+                                       **binary_rank_metrics(observations)}
         positive_metrics[action] = {
             **dict(counts),
             "precision_at_0_5": counts["true_positive"] / max(counts["predicted_positive"], 1),
             "recall_at_0_5": counts["true_positive"] / max(counts["positive_labels"], 1),
             "positive_label_rate": counts["positive_labels"] / max(counts["examples"], 1),
             **binary_rank_metrics(sign_observations[action]),
+            "by_contiguous_2_day_validation_block": time_blocks,
         }
     return {"legal_action_mae_bps": mae_sum / max(value_count, 1),
             "zero_value_baseline_mae_bps": zero_sum / max(value_count, 1),
@@ -328,6 +359,7 @@ def main():
     parser.add_argument("--batch-size", type=int, default=256)
     parser.add_argument("--decision-loss-weight", type=float, default=1.0)
     parser.add_argument("--positive-value-loss-weight", type=float, default=1.0)
+    parser.add_argument("--frequency-mode", choices=("all", *FREQUENCIES), default="all")
     args = parser.parse_args()
     if not torch.cuda.is_available():
         raise SystemExit("CUDA is unavailable; this training run requires Kaggle GPU.")
@@ -341,8 +373,8 @@ def main():
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
     device = torch.device("cuda")
-    train = Rows(args.feature_dir/"train_features.jsonl", args.label_dir/"train_labels.jsonl")
-    valid = Rows(args.feature_dir/"validation_features.jsonl", args.label_dir/"validation_labels.jsonl")
+    train = Rows(args.feature_dir/"train_features.jsonl", args.label_dir/"train_labels.jsonl", args.frequency_mode)
+    valid = Rows(args.feature_dir/"validation_features.jsonl", args.label_dir/"validation_labels.jsonl", args.frequency_mode)
     generator = torch.Generator().manual_seed(20261219)
     train_loader = DataLoader(train, batch_size=args.batch_size, shuffle=True, num_workers=0,
                               generator=generator, pin_memory=True)
@@ -364,7 +396,7 @@ def main():
         model.train()
         value_loss_total = decision_loss_total = positive_loss_total = 0.0
         value_count = row_count = positive_count = 0
-        for x, masks, state, target, legal, best_action, position_side, positive_target, positive_legal in train_loader:
+        for x, masks, state, target, legal, best_action, position_side, positive_target, positive_legal, _decision_time_ms in train_loader:
             x, masks, state, target, legal, best_action, position_side, positive_target, positive_legal = (
                 v.to(device, non_blocking=True)
                 for v in (x, masks, state, target, legal, best_action, position_side,
@@ -419,7 +451,8 @@ def main():
                   zip(train.positive_targets, train.positive_legal, strict=True) if mask[index]]
         train_sign_counts[action] = {"examples": len(labels), "positive": sum(labels),
                                      "negative": len(labels) - sum(labels)}
-    report = {"schema": "laya_v1_action_value_plus_decision_and_positive_value_head_v1", "seed": 20261219,
+    report = {"schema": "laya_v1_frequency_ablation_positive_value_head_v1", "seed": 20261219,
+              "frequency_mode": args.frequency_mode,
               "device": torch.cuda.get_device_name(0), "parameter_count": parameter_count,
               "train_state_rows": len(train), "validation_state_rows": len(valid),
               "train_unique_decision_times": len(train.decision_times),
