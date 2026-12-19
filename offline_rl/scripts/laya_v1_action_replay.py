@@ -83,7 +83,12 @@ def main():
     parser.add_argument("--mark-csv", required=True, type=Path)
     parser.add_argument("--funding-json", required=True, type=Path)
     parser.add_argument("--output-dir", required=True, type=Path)
+    parser.add_argument("--entry-value-gate-bps", type=float, default=0.0,
+                        help="Require the selected opening action to exceed HOLD by this predicted net-value edge (default: 0 bps).")
+    parser.add_argument("--no-entry-value-gate", action="store_true",
+                        help="Disable the opening value gate for an explicit decision-only comparison.")
     args = parser.parse_args()
+    entry_value_gate_bps = None if args.no_entry_value_gate else args.entry_value_gate_bps
     if not torch.cuda.is_available():
         raise SystemExit("CUDA is unavailable; this model replay requires Kaggle GPU.")
     if args.output_dir.exists():
@@ -269,9 +274,18 @@ def main():
                         "value_head_selected_action_bps": selected_value_bps,
                         "value_head_edge_vs_hold_bps": value_edge_vs_hold,
                         "decision_logit_margin": decision_margin,
-                        "decision_and_value_heads_agree": action == value_action}
-            if not rstate.may_open_new_position:
-                entry_proposals.append({**proposal, "risk_blocked": True})
+                        "decision_and_value_heads_agree": action == value_action,
+                        "value_gate_threshold_bps": entry_value_gate_bps}
+            value_gate_blocked = (entry_value_gate_bps is not None and
+                                  value_edge_vs_hold <= entry_value_gate_bps)
+            if value_gate_blocked:
+                entry_proposals.append({**proposal, "value_gate_blocked": True,
+                                        "risk_blocked": False, "executed": False})
+                counts["value_gate_blocked_open_proposals"] += 1
+                action = "HOLD"
+            elif not rstate.may_open_new_position:
+                entry_proposals.append({**proposal, "value_gate_blocked": False,
+                                        "risk_blocked": True, "executed": False})
                 counts["risk_blocked_open_proposals"] += 1
                 if rstate.daily_loss_fraction >= spec.daily_loss_limit_fraction:
                     daily_block_count += 1
@@ -279,7 +293,8 @@ def main():
                     dd_block_count += 1
                 action = "HOLD"
             else:
-                entry_proposals.append({**proposal, "risk_blocked": False})
+                entry_proposals.append({**proposal, "value_gate_blocked": False,
+                                        "risk_blocked": False, "executed": True})
                 side = 1 if action == "LONG" else -1
                 amount = risk.size_position_notional(rstate, STOP_BPS, spec)
                 quantity = amount / price
@@ -330,6 +345,7 @@ def main():
         "state_conditioned_majority_baseline_match_rate": report.get("state_conditioned_majority_baseline_match_rate"),
         "execution": {"decision_interval_minutes": 15, "stop_loss_bps": STOP_BPS,
                       "fee_bps_each_side": FEE_BPS, "slippage_bps_each_side": SLIPPAGE_BPS,
+                      "entry_value_gate_bps": entry_value_gate_bps,
                       "risk_per_trade": 0.005, "fixed_leverage_cap": 2.0,
                       "daily_loss_limit": 0.02, "drawdown_hard_limit": 0.15,
                       "drawdown_soft_limit": 0.10, "risk_day_timezone": "UTC"},
@@ -343,17 +359,18 @@ def main():
                             "decision_logit_margin": numeric_summary(decision_margins),
                             "value_head_regret_when_heads_disagree_bps": numeric_summary(value_regrets)},
         "entry_value_diagnostics": {"proposals": len(entry_proposals),
-                                    "executed": sum(not x["risk_blocked"] for x in entry_proposals),
+                                    "executed": sum(x["executed"] for x in entry_proposals),
+                                    "value_gate_blocked": sum(x["value_gate_blocked"] for x in entry_proposals),
                                     "risk_blocked": sum(x["risk_blocked"] for x in entry_proposals),
                                     "predicted_value_edge_vs_hold_bps": numeric_summary(
                                         [x["value_head_edge_vs_hold_bps"] for x in entry_proposals]),
                                     "executed_entry_value_edge_vs_hold_bps": numeric_summary(
-                                        [x["value_head_edge_vs_hold_bps"] for x in entry_proposals if not x["risk_blocked"]]),
+                                        [x["value_head_edge_vs_hold_bps"] for x in entry_proposals if x["executed"]]),
                                     "executed_entries_with_nonpositive_value_edge": sum(
-                                        not x["risk_blocked"] and x["value_head_edge_vs_hold_bps"] <= 0
+                                        x["executed"] and x["value_head_edge_vs_hold_bps"] <= 0
                                         for x in entry_proposals),
                                     "executed_entries_where_heads_disagree": sum(
-                                        not x["risk_blocked"] and not x["decision_and_value_heads_agree"]
+                                        x["executed"] and not x["decision_and_value_heads_agree"]
                                         for x in entry_proposals)},
         "completed_trade_diagnostics": {"count": len(completed_trades),
                                         "realized_net_bps_of_equity_at_entry": numeric_summary(
