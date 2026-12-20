@@ -164,7 +164,7 @@ Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rol
 
 - 原 GPU notebook version 77 为 `COMPLETE`。实际 Train 数据再次得到 2,105 个特征、54,349 条 USDM 分钟、54,350 条 mark 分钟和 113 个 Funding 结算。Funding 时间表审计记录 66/66 条原始事件；28 个原始时间偏移在 1–7ms，最大绝对偏差 7ms，按 1,000ms 边界容差归齐后缺失数为 0。
 - 可用窗口从 version 76 的 656 增至 2,041/2,042，唯一排除原因是 1 个 episode 会越过 Train 特征边界。两个 Agent 各完成 64 步，共 128 agent steps 与 128 个唯一决策时点。预检确认没有补行情价格。
-- 该版日志只写了 rollout 汇总，没有输出轨迹内的费用、实际 Funding 现金流、止损及终端平仓计数。因此虽然采样完成，逐步 ledger 审查仍未完成。version 78 已在原 notebook 的只读诊断中加入这些字段的聚合输出；不启动训练。费用/止损细节以该汇总为准。正式 PPO 仍受 isolated liquidation 规则未定义这一项阻塞。
+- 该版日志没有输出轨迹内的费用、实际 Funding 现金流、止损及终端平仓计数；这些计数已由 version 78 汇总，详见上方“version 78 真实账本汇总”。正式 PPO 仍受 isolated liquidation 规则未定义这一项阻塞。
 
 ## 文档审查结果
 
