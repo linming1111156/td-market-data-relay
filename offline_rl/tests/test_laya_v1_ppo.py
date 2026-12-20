@@ -35,12 +35,15 @@ class LayaPPOPrimitiveTests(unittest.TestCase):
         self.assertTrue(torch.allclose(sampled["log_prob"], evaluated["log_prob"], atol=1e-5))
         q = model.critic_q(evaluated["hidden"], sampled["action"], sampled["size"])
         self.assertEqual(q.shape, (2,))
+        value = model.state_value(evaluated["hidden"])
+        self.assertEqual(value.shape, (2,))
         loss = ppo.ppo_loss(evaluated["log_prob"], sampled["log_prob"].detach(),
-                            torch.ones(2), q, q.detach(), torch.zeros(2),
+                            torch.ones(2), q, q.detach(), value, value.detach(), torch.zeros(2),
                             evaluated["joint_entropy_sample"])
         loss["loss"].backward()
         self.assertTrue(all(param.grad is None for param in model.encoder.parameters()))
         self.assertTrue(any(param.grad is not None for param in model.position_head.parameters()))
+        self.assertTrue(any(param.grad is not None for param in model.value_head.parameters()))
 
     def test_gae_respects_terminal_and_truncated_boundaries(self):
         rewards = torch.tensor([1.0, 2.0, 3.0])

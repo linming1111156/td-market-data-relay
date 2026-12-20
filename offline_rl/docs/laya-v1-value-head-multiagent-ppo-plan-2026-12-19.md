@@ -2,7 +2,7 @@
 
 ## 状态与边界
 
-本文件是当前 RL 改造的主设计文档。version 84/89 两轮 PPO 曾从规则动作/价值头 warm-start；version 86 结果低于空仓，version 88 诊断出动作头不选 LONG。version 90 已改为规则标签只作诊断，PPO Actor、仓位头和 Critic 独立初始化；version 91 核对动作分布；version 92 把 8 条同策略 rollout 存入 Kaggle；version 95 通过私有历史数据集加载 v92 checkpoint，追加 32 条新轨迹并完成 PPO 更新；version 98 在 Kaggle 对 v92/v95 轨迹完成只读优势与回报拆分。没有产生新的 OOS 收益结果。
+本文件是当前 RL 改造的主设计文档。version 84/89 两轮 PPO 曾从规则动作/价值头 warm-start；version 86 结果低于空仓，version 88 诊断出动作头不选 LONG。version 90 已改为规则标签只作诊断，PPO Actor、仓位头和 Critic 独立初始化；version 91 核对动作分布；version 92 把 8 条同策略 rollout 存入 Kaggle；version 95 通过私有历史数据集加载 v92 checkpoint，追加 32 条新轨迹并完成 PPO 更新；version 98 在 Kaggle 对 v92/v95 轨迹完成只读优势与回报拆分；version 99 从 v70 表征 fresh-init 独立 V baseline 后完成 128 个 GPU PPO 更新步。没有产生新的 OOS 收益结果。
 
 ### 当前训练门（2026-12-20 复核）
 
@@ -21,7 +21,7 @@
 
 已确认通过的部分：version 79/82 的账本场景、version 83/84 的 19 项 PPO 基础测试及 version 86 的 20 项测试通过；version 90 完成独立头训练，version 91 核对动作分布，version 92 保存完整轨迹并对该新批次完成 32 个 optimizer steps。version 86 的收益低于空仓基线；version 90–95 没有新策略收益评估。
 
-**下一步：**保留 version 92 与 95 的每轮 checkpoint/轨迹档案；不要把历史轨迹混入 PPO batch。version 95 的训练集 argmax 仍严重偏 LONG（1,833/2,105）。version 98 发现 Learner 用 action-conditioned Q 当作 GAE 的 V(s) baseline；这是 PPO 优势估计实现缺陷。下一步先改成独立 V(s) baseline，再用新 fresh on-policy batch 小步验证；不要继续沿用旧 Actor 做主模型。下一轮 seed 计划从 20261322 开始。version 86 sealed-forward 已看过，不能复用作 OOS；策略效果只能等新的成熟前向窗口与 always-flat、v70 同窗一次性对照。
+**下一步：**保留 version 92 与 95 的每轮 checkpoint/轨迹档案；不要把历史轨迹混入 PPO batch。version 95 的训练集 argmax 仍严重偏 LONG（1,833/2,105）。version 98 发现 Learner 用 action-conditioned Q 当作 GAE 的 V(s) baseline；这是 PPO 优势估计实现缺陷。已把 Learner 改成独立 V(s) baseline，保留动作条件 Q(s,a,z) 并分别回归；version 99 将从 v70 冻结表征重新初始化 Actor、仓位、Q、V 头，用新鲜 Train batch 做一次受控验证，不沿用 v92/v95 Actor。version 86 sealed-forward 已看过，不能复用作 OOS；策略效果只能等新的成熟前向窗口与 always-flat、v70 同窗一次性对照。
 
 保留 Kaggle notebook `minglinl99/laya-market-action-transformer-v1` 及其监督学习权重作为基线和初始化来源。不要创建新的 GPU 项目，不覆盖原有训练产物；新实验使用新目录/新 run ID 和新文件名。
 
@@ -278,3 +278,20 @@ Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rol
 - **确认一个 GAE 实现缺陷。**`laya_v1_learner.py` 把 action-conditioned `Q(s,a,size)` 当成 GAE 的状态价值 `V(s)`：用 `r + gamma*Q(s',a',z') - Q(s,a,z)` 构造 TD residual。标准 GAE 的 baseline 应是与当前动作无关的 `V(s)`；action-conditioned Q 不能直接代替它。v92 Q 均值约 `+1,686 bps`，同批实际 return-to-go 均值约 `-73 bps`，平均高估约 `1,759 bps`；v95 仍高估约 `1,266 bps`。未校准 Q 进入优势估计，为首轮动作更新提供了很差的基线。
 - **修正方向：**增加独立 `V(s)` baseline，使用它计算 GAE 和 Actor advantage；保留 `Q(s,a,size)` 作为平级 Critic 输出，用实际 on-policy return 单独训练/诊断。旧 v92/v95 Actor checkpoint 留作对照，不作为修正后的主策略初始化。先用 Train-only 新 batch 比较 advantage、Critic 校准和动作分布；前向评估等根因修复并冻结后再做。
 - version 98 是诊断任务。Kaggle 状态 `COMPLETE`；quota 为 3.61h 已用、26.39h 剩余。
+
+
+### PPO GAE baseline 修正与 version 99 训练计划
+
+- `laya_v1_ppo.py` 新增独立 `state_value(hidden)=V(s)`，并与 action-conditioned `critic_q(hidden,a,z)=Q(s,a,z)` 分离。Rollout 同时记录 old V 和 old Q；Learner 用 V(s) 及 V(s') 计算 GAE，不再以采样动作 Q 作为状态 baseline。
+- Q 与 V 都用本轮 GAE return target 单独拟合，Actor 使用 V-based normalized advantage。策略损失、Q loss、V loss、entropy 单独报告。
+- 由于新 checkpoint schema 多出 V 头，version 99 从 v70 只读复制的 Transformer 表征初始化全新 Actor/仓位/Q/V 头与 Adam 状态，不加载 v92/v95 PPO 权重或 optimizer state。旧 checkpoint 和所有轨迹继续归档作历史对照。
+- 受控 batch 仍为 32 agents × 64 steps；每轮用完后存档，不把旧轨迹混入 PPO batch。先检查本轮 advantage 方向、Q/V 对回报误差和 Train 动作分布。该轮不读取 sealed-forward，不能据训练分布宣称收益改善。
+
+
+### 2026-12-20 version 99 corrected GAE baseline Train update
+
+- 原 GPU notebook version 99 在 Tesla T4/CUDA 完成修正后 PPO 更新。只用 v70 的冻结 Transformer 表征，Actor、size、Q(s,a,z)、V(s) 和 Adam 从新 seed 20261322 初始化；未读取 v92/v95 PPO weights/optimizer，未读取 sealed-forward。
+- 同一策略快照采集 32 条新轨迹、2,048 transitions、1,308 个唯一 Train 市场时点；740 次跨 Agent 重复观测不作新市场样本。Learner 对本轮 batch 跑 4 epochs、128 optimizer steps。旧 log-prob/Q/V 重算误差分别 `9.54e-7`、`2.16e-7`、`1.19e-7`；参数哈希改变。
+- 采样动作 LONG 319、SHORT 379、HOLD 746、CLOSE 604；32 条 episode 回报仍全负。更新后在 2,105 个 Train 空仓状态 argmax 为 HOLD 1,461、LONG 400、SHORT 244；平均概率分别 HOLD 36.68%、LONG 31.84%、SHORT 31.48%。相比 v95 的 1,833 LONG、269 HOLD、3 SHORT，分布不再塌到 LONG；但因为 v99 同时重置了所有 PPO 头，这个变化不能单独归因于 V baseline 修正，且不代表策略盈利改善。
+- version 99 checkpoint 与 run report 已存入私有 Kaggle dataset `minglinl99/laya-v1-ppo-corrected-v99-checkpoint`。完整 rollout 轨迹保留于 Kaggle notebook version 99 output；未把 32 条新轨迹上传到跨版本 trajectory-history dataset。下一版本地 notebook 已配置从 corrected v99 checkpoint 与 optimizer state 续训。
+- version 99 后 GPU quota 查询仍显示 3.68h 已用、26.32h 剩余（CLI 计量粒度未增加可见值）。无新前向集收益指标。

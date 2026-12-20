@@ -54,7 +54,7 @@ def _advantages(trajectories: list[dict], device: torch.device,
     for trajectory in trajectories:
         steps = trajectory["steps"]
         rewards = torch.tensor([step["reward"] for step in steps], dtype=torch.float32, device=device)
-        values = torch.tensor([step["old_q"] for step in steps], dtype=torch.float32, device=device)
+        values = torch.tensor([step["old_value"] for step in steps], dtype=torch.float32, device=device)
         terminated = torch.tensor([step["terminated"] for step in steps], dtype=torch.bool, device=device)
         truncated = torch.tensor([step["truncated"] for step in steps], dtype=torch.bool, device=device)
         if bool(truncated.any()):
@@ -110,14 +110,18 @@ def train_ppo_batch(model: ppo.LayaPPOActorCritic, batch: dict, *, seed: int,
     old_log_prob = torch.tensor([step["old_log_prob"] for step in steps],
                                 dtype=torch.float32, device=target_device)
     old_q = torch.tensor([step["old_q"] for step in steps], dtype=torch.float32, device=target_device)
+    old_value = torch.tensor([step["old_value"] for step in steps], dtype=torch.float32, device=target_device)
     with torch.no_grad():
         initial = model.evaluate_actions(x, masks, portfolio, legal, actions, sizes)
         evaluated_old_q = model.critic_q(initial["hidden"], actions, sizes)
+        evaluated_old_value = model.state_value(initial["hidden"])
         initial_ratio = torch.exp(initial["log_prob"] - old_log_prob)
         max_initial_ratio_error = float((initial_ratio - 1.0).abs().max().item())
         max_initial_q_error = float((evaluated_old_q - old_q).abs().max().item())
-    if max_initial_ratio_error > 1e-4 or max_initial_q_error > 1e-4:
-        raise ValueError("stored on-policy log probabilities/Q do not reproduce from the frozen policy")
+        max_initial_value_error = float((evaluated_old_value - old_value).abs().max().item())
+    if (max_initial_ratio_error > 1e-4 or max_initial_q_error > 1e-4
+            or max_initial_value_error > 1e-4):
+        raise ValueError("stored on-policy log probabilities/Q/V do not reproduce from the frozen policy")
 
     _, advantages, returns = _advantages(trajectories, target_device, config)
     if optimizer is None:
@@ -126,7 +130,7 @@ def train_ppo_batch(model: ppo.LayaPPOActorCritic, batch: dict, *, seed: int,
     permutation_rng = torch.Generator(device="cpu")
     permutation_rng.manual_seed(seed)
     metrics = {"loss": 0.0, "actor_loss": 0.0, "critic_loss": 0.0,
-               "entropy": 0.0, "approximate_kl": 0.0, "clip_fraction": 0.0,
+               "value_loss": 0.0, "entropy": 0.0, "approximate_kl": 0.0, "clip_fraction": 0.0,
                "gradient_norm": 0.0}
     optimizer_steps = 0
     early_stop = False
@@ -140,9 +144,11 @@ def train_ppo_batch(model: ppo.LayaPPOActorCritic, batch: dict, *, seed: int,
             evaluated = model.evaluate_actions(x[index], masks[index], portfolio[index],
                                                legal[index], actions[index], sizes[index])
             new_q = model.critic_q(evaluated["hidden"], actions[index], sizes[index])
+            new_value = model.state_value(evaluated["hidden"])
             losses = ppo.ppo_loss(
                 evaluated["log_prob"], old_log_prob[index], advantages[index], new_q,
-                old_q[index], returns[index], evaluated["joint_entropy_sample"], config.loss)
+                old_q[index], new_value, old_value[index], returns[index],
+                evaluated["joint_entropy_sample"], config.loss)
             optimizer.zero_grad(set_to_none=True)
             losses["loss"].backward()
             grad_norm = torch.nn.utils.clip_grad_norm_(
@@ -151,7 +157,7 @@ def train_ppo_batch(model: ppo.LayaPPOActorCritic, batch: dict, *, seed: int,
                 raise RuntimeError("non-finite PPO gradient norm")
             optimizer.step()
             count = int(index.numel())
-            for key in ("loss", "actor_loss", "critic_loss", "entropy",
+            for key in ("loss", "actor_loss", "critic_loss", "value_loss", "entropy",
                         "approximate_kl", "clip_fraction"):
                 metrics[key] += float(losses[key].detach().item()) * count
             metrics["gradient_norm"] += float(grad_norm.detach().item()) * count
@@ -177,6 +183,7 @@ def train_ppo_batch(model: ppo.LayaPPOActorCritic, batch: dict, *, seed: int,
             "early_stop_target_kl": early_stop,
             "max_initial_ratio_error": max_initial_ratio_error,
             "max_initial_q_error": max_initial_q_error,
+            "max_initial_value_error": max_initial_value_error,
             "config": {"learning_rate": config.learning_rate, "gamma": config.gamma,
                        "gae_lambda": config.gae_lambda, "epochs": config.epochs,
                        "minibatch_size": config.minibatch_size,

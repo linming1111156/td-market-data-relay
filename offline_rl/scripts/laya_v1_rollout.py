@@ -115,6 +115,7 @@ def collect_multi_agent_rollouts(
                 action = sample["action"]
                 size = sample["size"]
                 q = agent_model.critic_q(sample["hidden"], action, size)
+                value = agent_model.state_value(sample["hidden"])
             next_obs, reward, terminated, truncated, info = env.step(
                 int(action.item()), float(size.item()))
             if "decision_time_ms" not in info:
@@ -141,6 +142,7 @@ def collect_multi_agent_rollouts(
                 "action": int(action.item()), "proposed_size": float(size.item()),
                 "old_log_prob": float(sample["log_prob"].item()),
                 "old_q": float(q.item()), "reward": float(reward),
+                "old_value": float(value.item()),
                 "observation": _cpu_observation(obs),
                 "next_observation": _cpu_observation(next_obs),
                 "terminated": bool(terminated), "truncated": bool(truncated),

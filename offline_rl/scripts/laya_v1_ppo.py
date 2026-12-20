@@ -42,6 +42,11 @@ class LayaPPOActorCritic(nn.Module):
             nn.Linear(hidden_size + 17, 64),
             nn.GELU(), nn.Linear(64, 1),
         )
+        # State baseline is deliberately independent of action and size. GAE
+        # must compare rewards against V(s), never Q(s,a,z).
+        self.value_head = nn.Sequential(
+            nn.Linear(hidden_size, 64), nn.GELU(), nn.Linear(64, 1),
+        )
         self.freeze_backbone = bool(freeze_backbone)
         if self.freeze_backbone:
             for module in (self.market_projection, self.frequency_embedding,
@@ -152,6 +157,10 @@ class LayaPPOActorCritic(nn.Module):
         features = torch.cat((hidden, action_features, proposed_size.unsqueeze(1)), dim=1)
         return self.critic_head(features).squeeze(1)
 
+    def state_value(self, hidden: torch.Tensor) -> torch.Tensor:
+        """Action-independent V(s) baseline used by GAE."""
+        return self.value_head(hidden).squeeze(1)
+
 
 @dataclass(frozen=True)
 class PPOLossConfig:
@@ -184,9 +193,10 @@ def generalized_advantage_estimate(rewards: torch.Tensor, values: torch.Tensor,
 
 def ppo_loss(new_log_prob: torch.Tensor, old_log_prob: torch.Tensor,
              advantages: torch.Tensor, new_q: torch.Tensor, old_q: torch.Tensor,
+             new_value: torch.Tensor, old_value: torch.Tensor,
              returns: torch.Tensor, action_entropy: torch.Tensor,
              config: PPOLossConfig = PPOLossConfig()):
-    """Clipped on-policy actor loss and clipped action-conditioned critic loss."""
+    """Actor loss with separate action-Q and action-independent state-value losses."""
     ratio = torch.exp(new_log_prob - old_log_prob)
     unclipped = ratio * advantages
     clipped = ratio.clamp(1.0 - config.clip_ratio, 1.0 + config.clip_ratio) * advantages
@@ -195,12 +205,18 @@ def ppo_loss(new_log_prob: torch.Tensor, old_log_prob: torch.Tensor,
     critic_error = (new_q - returns).square()
     clipped_error = (clipped_q - returns).square()
     critic_loss = 0.5 * torch.maximum(critic_error, clipped_error).mean()
+    clipped_value = old_value + (new_value - old_value).clamp(-config.value_clip, config.value_clip)
+    value_error = (new_value - returns).square()
+    clipped_value_error = (clipped_value - returns).square()
+    value_loss = 0.5 * torch.maximum(value_error, clipped_value_error).mean()
     entropy = action_entropy.mean()
-    total = actor_loss + config.value_weight * critic_loss - config.entropy_weight * entropy
+    total = (actor_loss + config.value_weight * critic_loss
+             + config.value_weight * value_loss - config.entropy_weight * entropy)
     log_ratio = new_log_prob - old_log_prob
     approximate_kl = (((torch.exp(log_ratio) - 1.0) - log_ratio).mean()).detach()
     clip_fraction = ((ratio - 1.0).abs() > config.clip_ratio).float().mean().detach()
     return {"loss": total, "actor_loss": actor_loss, "critic_loss": critic_loss,
+            "value_loss": value_loss,
             "entropy": entropy, "approximate_kl": approximate_kl,
             "clip_fraction": clip_fraction}
 
