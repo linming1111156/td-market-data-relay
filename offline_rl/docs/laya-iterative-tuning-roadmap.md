@@ -31,6 +31,9 @@
 - version 108 流式归档版在 Tesla T4 完成 40,960 条随机轨迹（每个同一 Train 窗口 1,280 seeds），连同旧候选/空仓对照共 41,248 条、2,639,872 transitions；完整 archive 与报告留在 Kaggle `/kaggle/working/laya-v1-tenfold-streamed-random-search-20261220T115553Z/`。24 个 discovery 窗口及 8 个 verification 窗口各自随机轨迹均值全部为负。随机 discovery 平均 −142.05 bps、中位 −142.74，正单条 463/30,720（1.51%）；verification 平均 −139.77、中位 −139.54，正单条 76/10,240（0.74%）。平均费用与滑点约 136.79/137.41 bps，Funding 约为零。相对 v106 的 4,096 条，均值仅改善约 1.45/1.80 bps，未改变结论。
 - v108 discovery top 0.1% 的 31 条中 30 条来自随机策略，1 条来自 v70 半仓，仍是大量尝试后的选择偏差。发现集选中候选仍是 v70 半仓；8 个 Train verification 窗口均值 +1.61 bps、3 次开仓、接近空仓 0。未做 optimizer update，也未读取 Validation 或 sealed-forward。
 - version 108 的随机采样循环约运行 7,408 秒。GPU quota 最后为约 7.45h 已用、22.55h 剩余。
+- 2026-12-20 在原 Kaggle notebook v110 获取 Binance Vision 官方 USD-M 月包，覆盖 2025-11-01 至 2026-12-01（13 个月、568,800 分钟）；USDM 与 mark 1m 均无分钟缺口，39 个 klines/mark/Funding 月归档 SHA-256 校验通过。保留 1,184 个带前一完成 mark 分钟的 Funding 结算；区间起始边界有 1 条 Funding 没有下载范围内的前一分钟 mark，已排除并计数，没有补价。完整月包和清单保存在 Kaggle notebook output。
+- v111 按月 expanding-window ridge 做了 9 个前向测试折（2026-03 至 2026-11），每折只用更早月份、折内训练集拟合标准化，并按目标期限 purge 会跨到测试月的训练行。15m/1h 各累计 26,397 个 OOS 决策（相邻目标窗口重叠，不能当独立样本）：15m sign accuracy 50.60%、多数类基线 50.48%、IC −0.0023；1h accuracy 50.61%、基线 50.35%、IC +0.0060。该轻量线性诊断未发现稳定方向信号；它不能证明 Transformer 无信号，但不支持开始 PPO 更新或专家轨迹预训练。
+- v112 已在原 GPU notebook 提交 PPO oracle-observation 作弊诊断（合成单步环境、真实 rollout validator + learner、24 次更新），当前 Kaggle 状态为 `QUEUED`；不据此判断失败。结果未完成前不改 PPO 训练方案，也不启动真实市场训练。
 
 ## 执行阶段与依赖
 
@@ -38,7 +41,7 @@
 2. **价值头改造与独立验证**：Actor GAE 与 critic Monte Carlo 目标已分开；v99 和 v102 checkpoint 均保留。
 3. **RL 环境与多 Agent rollout**：version 78 账本诊断与 v99/v100/v102 rollout 完成；v102 两批均保留完整轨迹，未筛除负回报样本。
 4. **Actor-Critic 与 PPO**：v102 完成一次受控更新，critic 校准明显改善，但策略净收益仍为负且 Validation 没有 LONG。
-5. **下一步：停止继续增加盲目随机数量**：v108 已把随机数增到 40,960；窗口均值仍全部为负，费用约 137 bps，结论与 v106 一致。检查随机精英的动作/成本是否只体现低换手或偶然时点，然后比较 v70 半仓与 v102 的方向和开仓行为；再提出一个可证伪、有信息的 Actor 探索假设。Validation 仅作诊断，sealed-forward outcome 继续封存。
+5. **当前：信号与管线诊断优先**：年度行情与 9 折收益符号诊断已完成，但准确率接近基线且 IC 约为 0。等待 v112 合成 oracle PPO 作弊测试，确认 rollout/learner 能否利用明确观测信号。之后才做 5+2 bps 成本敏感性与完整评估指标；在真实特征预测未通过前不做专家轨迹预训练或真实市场 PPO 更新。v108 随机搜索结论仍是停止盲目扩量。
 
 ## 当前暂停条件
 
