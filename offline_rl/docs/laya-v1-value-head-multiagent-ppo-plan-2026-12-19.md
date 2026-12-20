@@ -2,21 +2,23 @@
 
 ## 状态与边界
 
-本文件是当前 RL 改造的主设计文档，覆盖先前“三头 + 联合策略层”的方案。已新增并验证 V1 环境账本、冻结监督初始化、on-policy rollout 和集中式 PPO Learner。version 84 已完成一次限量 Train-only pilot，optimizer steps=4；sealed-forward 尚未评估，不能据此声称策略改善。
+本文件是当前 RL 改造的主设计文档，覆盖先前“三头 + 联合策略层”的方案。已新增并验证 V1 环境账本、冻结监督初始化、on-policy rollout 和集中式 PPO Learner。version 84 完成 Train-only pilot（128 transitions、4 optimizer steps）；version 86 完成一次冻结策略的 sealed-forward 对照（optimizer steps=0），不能据此声称 PPO 已改善策略。
 
 ### 当前训练门（2026-12-20 复核）
 
-**继续迭代前还需完成一次封存前向评估：**
+**version 86 封存评估已完成；暂不进入下一轮 PPO 训练。**
 
 1. **强平假设已接入，仍属模拟近似。** `laya_v1_env.py` 使用 V1 固定逐仓 2x、固定 5% 维持保证金压力假设与一次性 100 bps 强平附加成本；用 mark-price OHLC 判断触发，并在账本/轨迹中单独记因。5% 和 100 bps 都不是用户账户设置或交易所实际费率。多空强平与只扣一次的确定性检查已在 Kaggle GPU 通过；真实随机诊断轨迹未触发强平，需继续保留强平场景单测证据。
 2. **监督 checkpoint 已接入。** v70 权重只读放入 Kaggle 私有 dataset，version 82/83/84 loader 日志确认 epoch 6、93,834 参数及结构加载；原始权重未覆盖。
 3. **PPO Learner 已做小规模市场更新。** version 83 合成测试通过，version 84 在 Train-only 128-step batch 上做 4 个 optimizer steps，并保存独立新 checkpoint 与 optimizer state。该 pilot 没有策略表现评估。
-4. **验证门待执行。** 旧 Validation 曾参与历史选模，不能作新鲜 OOS。version 84 pilot 未读取 sealed-forward outcomes；下一步在冻结该 checkpoint 后，对成熟且完整的 sealed-forward 非重叠窗口做一次性对照，不回头据此调 pilot。
-5. **本地回归测试无法复跑。** 本机 Python 环境缺少 NumPy、PyTorch 和 zstandard，测试模块导入失败；Kaggle GPU notebook version 83/84 已运行 19 项 Laya 测试并全部通过。
+4. **封存评估完成但没有胜过空仓基线。** version 86 只读加载 v70 与 version 84 PPO pilot，在 sealed-forward 上对 always-flat 做确定性回放；11 个非重叠 episode、每个 64 个决策（合计 704 个模拟决策）。PPO 平均 episode 净收益 -18.03 bps，中位数 -0.12 bps，正收益 episode 占 18.2%，最大 episode 回撤 1.08%；supervised v70 分别为 -45.34 bps、-10.13 bps、9.1%、2.35%；always-flat 为 0 bps。PPO 比 v70 少亏，但仍低于 always-flat，不能作为改善或可用策略证据。PPO 共开仓 26 次且全为 SHORT，LONG 为 0；这与全 HOLD 不同，但显示动作方向偏斜仍需查明。
+5. **数据覆盖与评估边界。** sealed-forward 有 717 条特征记录，其中 701 条的一小时目标可计算（16 条因 Funding 未知而遮罩，且未用于训练）。环境预检得到 647 个可运行 64-step 窗口，选择 11 个互不重叠 episode 做回放。回放按可用行情与 Funding 记账。该结果只有 11 个 episode，统计量有限，且 5% 维持保证金与 100 bps 强平附加成本仍为模拟假设。
+6. **代码测试通过。** version 86 Kaggle GPU notebook 运行 20 项 Laya 测试，全部通过；评估报告标记 `optimizer_steps=0`。notebook 的 CUDA preflight 必须通过才进入 GPU 模型加载及评估。Kaggle GPU quota 当前为 2.75h 已用、27.25h 剩余（30h 总额，刷新时间 2026-12-26 00:00 UTC）。
+7. **本地回归测试环境受限。** 本机 Python 环境缺少 NumPy、PyTorch 和 zstandard，无法复跑同一套测试；本轮结果来自 Kaggle version 86。
 
-已确认通过的部分：version 79/82 的强平、Funding、缺口和 episode 账本检查通过；version 83/84 的 19 项环境/Actor-Critic/Learner 测试通过；v70 权重只读加载成功；version 84 的 Train-only 128-step PPO pilot 运行 4 个 optimizer steps 并保存新 checkpoint。以上不表示策略收益改善。
+已确认通过的部分：version 79/82 的强平、Funding、缺口和 episode 账本检查通过；version 83/84 的 19 项环境/Actor-Critic/Learner 测试通过；version 86 的 20 项测试通过；v70 与 version 84 PPO 权重只读加载成功；version 84 pilot 运行 4 个 optimizer steps 并保存独立 checkpoint；version 86 在 sealed-forward 完成一次冻结评估且未执行优化更新。当前收益结果低于空仓基线。
 
-**下一步：**原 GPU notebook 固定挂载 version 84 checkpoint 和 v70 基线，只读取 sealed-forward 输入，按非重叠完整窗口与 always-flat、v70 supervised deterministic 策略做一次性对照。先核对成熟 Funding/行情覆盖，再生成并报告结果；不再用该 sealed-forward 窗口调参。
+**下一步：**暂停 PPO 训练。先诊断 sealed-forward 上 PPO 只开 SHORT、未开 LONG，以及 PPO 和 v70 均低于空仓的原因；仅使用训练集做诊断，不对已封存窗口调参。结果留在 Kaggle；本地不下载完整产物。修正并冻结诊断后，再用新的、尚未触碰且成熟的前向时间窗评估，不能重复把 version 86 的 sealed-forward 当作新 OOS。
 
 保留 Kaggle notebook `minglinl99/laya-market-action-transformer-v1` 及其监督学习权重作为基线和初始化来源。不要创建新的 GPU 项目，不覆盖原有训练产物；新实验使用新目录/新 run ID 和新文件名。
 
