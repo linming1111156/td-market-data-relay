@@ -17,4 +17,8 @@ python3 offline_rl/scripts/query_binance_usdm_leverage_bracket.py
 
 `commissionRate` 是普通成交费率，不能直接视为强平手续费。Binance 这些查询接口不返回强平手续费率；若要把强平事件成本记到训练账本，还需另找该费率的官方/账户来源，不能用普通 taker 费率代替。
 
+其他交易对的持仓和强平价不能用于 BTCUSDT：价格、持仓名义额、杠杆、保证金模式及风险档位都可能不同。当前没有 BTCUSDT 持仓时，不推算 BTC 强平价。
+
+在拿到 BTCUSDT 强平费率的官方来源前，模拟器可暂用 **100 bps（名义额的 1%）强平成本压力假设**，仅在模拟强平时计一次。它是偏保守的占位参数，不是 Binance 报出的实际费率；报表和结果中必须标成 `assumed_liquidation_surcharge_bps=100`，不得混同普通 taker 费率。Laya V1 当前设计的逐仓 2x 仍独立于账户查询到的实时设置。
+
 档位按 `notionalFloor <= position_notional < notionalCap` 选择。`cum` 与档位上限均以 USDT 计；若模拟账户使用归一化权益，需要先明确 USDT 尺度再计算维持保证金。账户档位属于用户账户数据，不要写进公开仓库或公开数据集；保留在私有配置或运行时输入中。
