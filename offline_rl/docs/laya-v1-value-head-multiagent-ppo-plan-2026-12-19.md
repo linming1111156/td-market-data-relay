@@ -10,7 +10,7 @@
 
 1. **强平假设已接入，仍属模拟近似。** `laya_v1_env.py` 使用 V1 固定逐仓 2x、固定 5% 维持保证金压力假设与一次性 100 bps 强平附加成本；用 mark-price OHLC 判断触发，并在账本/轨迹中单独记因。5% 和 100 bps 都不是用户账户设置或交易所实际费率。多空强平与只扣一次的确定性检查已在 Kaggle GPU 通过；真实随机诊断轨迹未触发强平，需继续保留强平场景单测证据。
 2. **监督 checkpoint 尚未接入。** v70 有 checkpoint 及重载成功的历史证据，但当前原 GPU notebook metadata 没有 kernel/model source，version 78 实际使用随机初始化诊断模型。PPO 初始化 loader 有本地实现，远端文件存在性/hash/加载尚未在当前 notebook 实证。
-3. **PPO Learner 尚未实现。** 当前只有 Actor-Critic、GAE、loss 原语和只采样不更新的 rollout collector；没有将轨迹组批、执行 optimizer 更新、写入新路径 checkpoint 的训练入口。
+3. **PPO Learner 已有最小实现，尚未做市场更新。** `laya_v1_learner.py` 将完整同策略轨迹组成 batch，按每条 episode 计算 GAE，并复核旧 log-prob/Q，再执行 PPO mini-batch 更新；checkpoint 保存拒绝覆盖旧文件。version 83 的合成更新测试通过；真实行情 optimizer steps 仍为 0。
 4. **验证门未建立。** 旧 Validation 曾参与历史选模，不能作为新鲜 OOS；需要明确一段训练完全未触及且标签成熟的前向时间窗。它用于评估训练结果，不替代上述训练实现依赖。
 5. **本地回归测试无法复跑。** 本机 Python 环境缺少 NumPy、PyTorch 和 zstandard，测试模块导入失败；Kaggle GPU notebook version 79 已运行环境单测 12 项全部通过，并完成真实 Train 诊断。
 
@@ -124,7 +124,7 @@ Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rol
 | 1. 价值头诊断与设计 | 核对旧输出、checkpoint、标签、执行成本、数据分割；冻结新 `Q(s,a,z)`/PPO 接口 | checkpoint 可读取但保留原件；标签/成本/时间窗口解释一致；列出 unresolved 项 | 设计审查已完成；仍保留 Critic 目标、OOS 等未解决边界，详见训练门 |
 | 2. 价值头改造与独立验证 | 新模型类/权重转换，不改旧格式；先冻结 Transformer，只训练新 Actor/Critic 头；不启动市场训练 | PPO 组件检查通过；旧模型可复现；Q 初始化误差可解释；无 held-out 读入 | Actor-Critic/PPO 原语已有合成检查；version 82 从私有 Kaggle 数据集只读加载 v70 checkpoint 成功（epoch 6，93,834 参数，388,736 bytes，hash 记录于 Kaggle 日志），结构加载通过；未更新参数 |
 | 3. RL 环境与多 Agent 采集 | 冻结唯一 Laya 环境，Agent 用同一权重快照、独立 seed 采轨迹 | 账本/风险/缺口/Funding 单步核对通过；重复市场时段正确计数；轨迹全标 policy version | version 79/82 的 12 项环境测试通过；version 82 以 v70 checkpoint 完成 2 Agent × 64 Train steps，Funding 66/66、2,041/2,042 窗口可用、无价格补填；仍是只采样诊断，不代表策略表现 |
-| 4. Actor-Critic 与 PPO | GPU 集中 Learner；当前 policy rollout only；checkpoint 新路径保存 | PPO ratio/GAE/mask 单测通过；复现相同 seed 输出；KL/clip 等诊断可用 | 未开始 |
+| 4. Actor-Critic 与 PPO | GPU 集中 Learner；当前 policy rollout only；checkpoint 新路径保存 | PPO ratio/GAE/mask 单测通过；复现相同 seed 输出；KL/clip 等诊断可用 | PPO learner 已实现；version 83 中 ratio/Q 重算误差、冻结主干和不覆盖检查测试通过；待 Train-only 真实 pilot |
 | 5. 小规模训练与严格时间外评估 | 少量更新和新鲜封存窗一次性评估 | 多 seed/episode 报告不泄漏；与监督模型/flat 同窗对照且满足风险约束 | 未开始；等待数据、环境和 OOS 依赖 |
 
 ## 2026-12-19 rollout 接线与训练前检查
@@ -192,6 +192,13 @@ Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rol
 - Kaggle kernel output source 未挂载旧 v70 的 `model.pt`；version 80 在 checkpoint 路径检查处停止。将唯一 388,736-byte 权重文件暂存后上传到 Kaggle 私有数据集 `minglinl99/laya-v1-supervised-checkpoint-v70`，CLI 确认文件存在；临时本地模型副本已删除。Notebook 固定引用该 checkpoint 数据集。
 - version 81 已找到模型文件，但因诊断 cell 漏导入 `laya_v1_ppo` 而停止；修复导入后 version 82 完成。真实只读加载记录 epoch 6、93,834 参数、388,736 bytes，SHA-256 `a797e046ceb093d0d7c0c79ebb9e3f354618e4986282c13a26cc28775cd4136b`；`load_supervised_init` 严格结构加载通过，backbone 冻结。version 82 的 12 项环境测试全部通过，128 个 Agent steps，optimizer steps=0、checkpoint_written=false。
 - version 82 保持只读诊断，没有 PPO 学习效果指标。GPU quota 剩余 27.55h（提交时）。下一项为实现并测试集中式 PPO Learner；不得把该诊断误报为训练轮次。
+
+### 2026-12-20 version 83 PPO Learner 合成验证
+
+- 新增 `laya_v1_learner.py`：只接收完整且 policy version/hash 一致的 Train rollout；按 episode 计算 GAE，使用下一步同策略采样动作的 Q 作为 bootstrap；首次更新前重算 old log-prob/Q，误差超过 `1e-4` 即停止。默认 4 epoch、64 mini-batch、Adam 3e-4、KL early stop；Transformer trunk 冻结。
+- 新 checkpoint 保存包含模型、optimizer state、source checkpoint 元数据和 update report，并拒绝覆盖现存路径。新增合成测试覆盖 1 次更新、policy ratio/Q 重算、主干冻结、optimizer state 保存和覆盖拒绝。
+- version 83 Kaggle GPU 共 19 项 Laya 测试通过，v70 只读加载成功，随后仍仅收集 128-step 真实 Train 轨迹；本次真实 market optimizer steps=0、没有新 PPO checkpoint、没有 OOS 结果。GPU quota 剩余 27.48h。
+- 下一步是一轮限量 Train-only PPO pilot（两 Agent、64 steps、两 epoch、64 mini-batch），新 checkpoint 写入独立 `/kaggle/working/laya-v1-ppo-pilot-<run-id>/`。pilot 只验证真实 batch 更新与保存流程；不读取或调参 sealed-forward outcomes。之后再冻结新鲜成熟前向窗做一次性评估。
 
 ## 文档审查结果
 
