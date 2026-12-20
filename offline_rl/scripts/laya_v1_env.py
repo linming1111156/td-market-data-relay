@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Chronological Train-only Laya V1 portfolio environment for PPO rollouts.
+"""Chronological Laya V1 account simulator for Train rollouts and sealed evaluation.
 
 Execution assumptions deliberately match the existing Laya action replay:
 15-minute decisions, next decision-boundary open fills, 100 bps stop, 10 bps
@@ -128,8 +128,10 @@ def load_funding(path: Path) -> FundingEvents:
     return result
 
 
-def load_train_features(feature_dir: Path) -> list[dict]:
-    path = feature_dir / "train_features.jsonl"
+def load_split_features(feature_dir: Path, split_name: str) -> list[dict]:
+    if split_name not in {"train", "validation", "sealed_forward"}:
+        raise ValueError("unsupported chronological split")
+    path = feature_dir / f"{split_name}_features.jsonl"
     rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
     rows.sort(key=lambda row: int(row["decision_time_ms"]))
     times = [int(row["decision_time_ms"]) for row in rows]
@@ -138,16 +140,25 @@ def load_train_features(feature_dir: Path) -> list[dict]:
     return rows
 
 
+def load_train_features(feature_dir: Path) -> list[dict]:
+    """Training-only compatibility wrapper used by the PPO collector."""
+    return load_split_features(feature_dir, "train")
+
+
 class LayaTrainEnv:
-    """One independent account rolling through a complete contiguous Train window."""
+    """One independent account rolling through a complete chronological window."""
 
     def __init__(self, features: list[dict], bars: dict, marks: dict,
                  funding: dict[int, tuple[float, float]], *, episode_steps: int = 64,
-                 risk_spec: risk.RiskSpec | None = None):
+                 risk_spec: risk.RiskSpec | None = None,
+                 split_name: str = "train"):
         if episode_steps < 2:
             raise ValueError("episode_steps must be at least 2")
         self.features = sorted(features, key=lambda row: int(row["decision_time_ms"]))
         self.bars, self.marks, self.funding = bars, marks, funding
+        if split_name not in {"train", "validation", "sealed_forward"}:
+            raise ValueError("unsupported chronological split")
+        self.split_name = split_name
         self.episode_steps = int(episode_steps)
         self.risk_spec = risk_spec or risk.RiskSpec()
         self.times = [int(row["decision_time_ms"]) for row in self.features]
@@ -227,7 +238,7 @@ class LayaTrainEnv:
                           },
                           "missing_prices_are_filled": False,
                           "funding_schedule_hours": 8,
-                          "split_read": "train_features.jsonl only"}
+                          "split_read": f"{self.split_name}_features.jsonl only"}
 
     def _reset_account(self):
         self.balance = 1.0
@@ -468,7 +479,7 @@ class LayaTrainEnv:
             equity_after = self._equity(self.last_mark)
         reward = (equity_after - equity_before)  # initial episode equity is exactly 1.0
         info = {
-            "decision_time_ms": timestamp, "split": "train",
+            "decision_time_ms": timestamp, "split": self.split_name,
             "environment_version": ENVIRONMENT_VERSION,
             "reward_basis": "net_equity_delta",
             "initial_episode_equity": 1.0,
@@ -494,13 +505,15 @@ class LayaTrainEnv:
 
 
 def create_env_factory(feature_dir: Path, market_db: Path, mark_csv: Path,
-                       funding_json: Path, *, episode_steps: int = 64):
-    features = load_train_features(feature_dir)
+                       funding_json: Path, *, episode_steps: int = 64,
+                       split_name: str = "train"):
+    features = load_split_features(feature_dir, split_name)
     bars, marks = load_market(market_db, mark_csv)
     funding = load_funding(funding_json)
     # Every agent owns its own account/environment. Immutable source data is
     # shared in memory; a seeded reset selects a complete Train-only window.
-    template = LayaTrainEnv(features, bars, marks, funding, episode_steps=episode_steps)
+    template = LayaTrainEnv(features, bars, marks, funding,
+                            episode_steps=episode_steps, split_name=split_name)
     def factory(_agent_id: str):
         return copy.copy(template)
     factory.preflight = template.preflight
