@@ -21,4 +21,6 @@ python3 offline_rl/scripts/query_binance_usdm_leverage_bracket.py
 
 在拿到 BTCUSDT 强平费率的官方来源前，模拟器可暂用 **100 bps（名义额的 1%）强平成本压力假设**，仅在模拟强平时计一次。它是偏保守的占位参数，不是 Binance 报出的实际费率；报表和结果中必须标成 `assumed_liquidation_surcharge_bps=100`，不得混同普通 taker 费率。Laya V1 当前设计的逐仓 2x 仍独立于账户查询到的实时设置。
 
+Laya V1 环境使用 **5% 固定维持保证金率**作为额外保守模拟假设。它不是账户档位数据，也不是 Binance 对 BTCUSDT 的实际维持保证金率。清算触发以 mark-price 分钟 OHLC 是否越过逐仓边界判断；模拟结果需单独标识该假设，并在正式训练报告中保留这两项假设参数。
+
 档位按 `notionalFloor <= position_notional < notionalCap` 选择。`cum` 与档位上限均以 USDT 计；若模拟账户使用归一化权益，需要先明确 USDT 尺度再计算维持保证金。账户档位属于用户账户数据，不要写进公开仓库或公开数据集；保留在私有配置或运行时输入中。

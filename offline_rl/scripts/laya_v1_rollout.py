@@ -156,6 +156,13 @@ def collect_multi_agent_rollouts(
                 "stop_exit": info.get("stop_exit", False),
                 "stop_gap_through": info.get("stop_gap_through", False),
                 "stop_fill_price": info.get("stop_fill_price"),
+                "maintenance_liquidation": info.get("maintenance_liquidation", False),
+                "liquidation_fill_price": info.get("liquidation_fill_price"),
+                "liquidation_surcharge": info.get("liquidation_surcharge", 0.0),
+                "assumed_maintenance_margin_fraction": info.get(
+                    "assumed_maintenance_margin_fraction"),
+                "assumed_liquidation_surcharge_bps": info.get(
+                    "assumed_liquidation_surcharge_bps"),
                 "risk_blocked": info.get("risk_blocked", False),
                 "terminal_liquidation": info.get("terminal_liquidation", False),
                 "terminal_close_notional": info.get("terminal_close_notional", 0.0),

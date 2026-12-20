@@ -4,9 +4,11 @@
 Execution assumptions deliberately match the existing Laya action replay:
 15-minute decisions, next decision-boundary open fills, 100 bps stop, 10 bps
 fee + 5 bps slippage per side, fixed risk sizing capped at 2x equity, finalized
-Funding cashflows, and UTC daily loss/drawdown guards. Windows with missing
-minute bars, mark bars, or expected 8-hour funding settlements are excluded;
-prices and settlements are never synthesized.
+Funding cashflows, and UTC daily loss/drawdown guards. Isolated liquidation
+uses explicitly conservative simulator assumptions (5% maintenance margin and
+100 bps one-time surcharge), not live account or exchange fee data. Windows
+with missing minute bars, mark bars, or expected 8-hour funding settlements
+are excluded; prices and settlements are never synthesized.
 """
 from __future__ import annotations
 
@@ -33,10 +35,14 @@ STOP_BPS = 100.0
 FEE_BPS_EACH_SIDE = 10.0
 SLIPPAGE_BPS_EACH_SIDE = 5.0
 SIDE_COST = (FEE_BPS_EACH_SIDE + SLIPPAGE_BPS_EACH_SIDE) / 10_000.0
+# Simulator-only conservative assumptions, independent of the user's live
+# account settings and not claims about Binance's liquidation-fee schedule.
+ASSUMED_MAINTENANCE_MARGIN_FRACTION = 0.05
+ASSUMED_LIQUIDATION_SURCHARGE_BPS = 100.0
 FREQUENCIES = ("1m", "15m", "1h", "4h")
 ACTION_NAMES = ("LONG", "SHORT", "HOLD", "CLOSE")
 ACTION_INDEX = {name: index for index, name in enumerate(ACTION_NAMES)}
-ENVIRONMENT_VERSION = "laya-v1-train-ledger-2-funding-ms-alignment"
+ENVIRONMENT_VERSION = "laya-v1-train-ledger-3-isolated-liquidation"
 FUNDING_ALIGNMENT_TOLERANCE_MS = 1_000
 
 
@@ -230,6 +236,7 @@ class LayaTrainEnv:
         self.day_key = None
         self.side = 0
         self.entry_price = self.quantity = 0.0
+        self.isolated_margin = 0.0
         self.entry_ms = None
         self.entry_fee = 0.0
         self.position_funding = 0.0
@@ -259,7 +266,8 @@ class LayaTrainEnv:
     def _equity(self, mark_price: float) -> float:
         if self.side == 0:
             return self.balance
-        return self.balance + self.side * self.quantity * (mark_price - self.entry_price)
+        return (self.balance + self.isolated_margin
+                + self.side * self.quantity * (mark_price - self.entry_price))
 
     def _portfolio(self, timestamp: int, mark_price: float) -> list[float]:
         equity = max(self._equity(mark_price), 1e-8)
@@ -295,34 +303,71 @@ class LayaTrainEnv:
         gross = self.side * self.quantity * (price - self.entry_price)
         exit_notional = self.quantity * price
         exit_cost = exit_notional * SIDE_COST
-        self.balance += gross - exit_cost
+        surcharge = (exit_notional * ASSUMED_LIQUIDATION_SURCHARGE_BPS / 10_000.0
+                     if reason == "maintenance_liquidation" else 0.0)
+        self.balance += self.isolated_margin + gross - exit_cost - surcharge
         closed_side = self.side
         self.counts[f"closed_{'long' if closed_side > 0 else 'short'}_{reason}"] += 1
         self.side = 0
         self.entry_price = self.quantity = 0.0
+        self.isolated_margin = 0.0
         self.entry_ms = None
         self.entry_fee = 0.0
         self.position_funding = 0.0
-        return {"closed": True, "reason": reason, "exit_cost": exit_cost, "gross_pnl": gross}
+        return {"closed": True, "reason": reason, "exit_cost": exit_cost,
+                "liquidation_surcharge": surcharge, "gross_pnl": gross}
+
+    def _liquidation_price(self) -> float | None:
+        """Solve the conservative fixed-MMR isolated liquidation boundary."""
+        if not self.side:
+            return None
+        margin_plus_funding = self.isolated_margin + self.position_funding
+        mmr = ASSUMED_MAINTENANCE_MARGIN_FRACTION
+        if self.side > 0:
+            numerator = self.quantity * self.entry_price - margin_plus_funding
+            denominator = self.quantity * (1.0 - mmr)
+        else:
+            numerator = margin_plus_funding + self.quantity * self.entry_price
+            denominator = self.quantity * (1.0 + mmr)
+        if numerator <= 0 or denominator <= 0:
+            return None
+        return numerator / denominator
 
     def _advance_interval(self, start: int, end: int) -> dict:
         audit = {"funding_cashflow": 0.0, "funding_events": 0,
                  "stop_exit": False, "stop_gap_through": False,
-                 "stop_fill_price": None, "missing_prices": 0}
+                 "stop_fill_price": None, "liquidation": False,
+                 "liquidation_fill_price": None, "liquidation_surcharge": 0.0,
+                 "missing_prices": 0}
         for timestamp in range(start, end, MINUTE_MS):
             bar = self.bars[timestamp]
             mark = self.marks[timestamp]
             op, hi, lo, _close = bar
             if self.side:
-                stop_price = self.entry_price * (1.0 - self.side * STOP_BPS / 10_000.0)
-                hit = lo <= stop_price if self.side > 0 else hi >= stop_price
-                if hit:
-                    fill = min(op, stop_price) if self.side > 0 else max(op, stop_price)
-                    audit["stop_gap_through"] = (op < stop_price if self.side > 0 else op > stop_price)
-                    self._close(fill, timestamp + MINUTE_MS, "stop_100bps")
-                    audit["stop_exit"] = True
-                    audit["stop_fill_price"] = fill
-                    self.counts["stop_exits"] += 1
+                liquidation_price = self._liquidation_price()
+                mark_op, mark_hi, mark_lo, _mark_close = mark
+                liquidation_hit = (liquidation_price is not None and
+                                   (mark_lo <= liquidation_price if self.side > 0
+                                    else mark_hi >= liquidation_price))
+                if liquidation_hit:
+                    fill = (min(mark_op, liquidation_price) if self.side > 0
+                            else max(mark_op, liquidation_price))
+                    closed = self._close(fill, timestamp + MINUTE_MS,
+                                         "maintenance_liquidation")
+                    audit["liquidation"] = True
+                    audit["liquidation_fill_price"] = fill
+                    audit["liquidation_surcharge"] = closed["liquidation_surcharge"]
+                    self.counts["maintenance_liquidations"] += 1
+                if self.side:
+                    stop_price = self.entry_price * (1.0 - self.side * STOP_BPS / 10_000.0)
+                    hit = lo <= stop_price if self.side > 0 else hi >= stop_price
+                    if hit:
+                        fill = min(op, stop_price) if self.side > 0 else max(op, stop_price)
+                        audit["stop_gap_through"] = (op < stop_price if self.side > 0 else op > stop_price)
+                        self._close(fill, timestamp + MINUTE_MS, "stop_100bps")
+                        audit["stop_exit"] = True
+                        audit["stop_fill_price"] = fill
+                        self.counts["stop_exits"] += 1
             self.last_mark = mark[3]
             self.last_execution_price = bar[3]
             current_equity = self._equity(self.last_mark)
@@ -331,10 +376,7 @@ class LayaTrainEnv:
             self.high_water = max(self.high_water, current_equity)
             if current_equity <= 0:
                 self.counts["nonpositive_equity"] += 1
-                # Isolated liquidation details are not present in the frozen
-                # simulator spec. End the account and report it; never invent
-                # an exchange liquidation price.
-                raise RuntimeError("equity reached zero; isolated liquidation model is unresolved")
+                raise RuntimeError("account equity reached zero after simulated liquidation")
         # Settle Funding at the boundary before the next policy decision. A
         # position opened at this boundary is therefore not charged, while a
         # position closed by that next decision has already received the
@@ -394,7 +436,9 @@ class LayaTrainEnv:
                     self.entry_ms = timestamp
                     self.quantity = notional / self.entry_price
                     entry_cost = notional * SIDE_COST
-                    self.balance -= entry_cost
+                    self.isolated_margin = notional / self.risk_spec.isolated_leverage
+                    self.balance -= self.isolated_margin
+                    self.isolated_margin -= entry_cost
                     self.entry_fee = entry_cost
                     self.position_funding = 0.0
                     executed_notional = notional
@@ -436,6 +480,11 @@ class LayaTrainEnv:
             "funding_events": audit["funding_events"],
             "stop_exit": audit["stop_exit"], "stop_gap_through": audit["stop_gap_through"],
             "stop_fill_price": audit["stop_fill_price"],
+            "maintenance_liquidation": audit["liquidation"],
+            "liquidation_fill_price": audit["liquidation_fill_price"],
+            "liquidation_surcharge": audit["liquidation_surcharge"],
+            "assumed_maintenance_margin_fraction": ASSUMED_MAINTENANCE_MARGIN_FRACTION,
+            "assumed_liquidation_surcharge_bps": ASSUMED_LIQUIDATION_SURCHARGE_BPS,
             "terminal_liquidation": final_step,
             "terminal_close_notional": terminal_close_notional,
             "risk_blocked": executed_action == "HOLD" and proposed_action in ("LONG", "SHORT"),
@@ -479,7 +528,12 @@ def main():
               "execution": {"decision_minutes": 15, "stop_bps": STOP_BPS,
                             "fee_bps_each_side": FEE_BPS_EACH_SIDE,
                             "slippage_bps_each_side": SLIPPAGE_BPS_EACH_SIDE,
-                            "notional_cap_equity_multiple": env.risk_spec.max_notional_equity_multiple,
+                            "margin_mode": "isolated",
+                            "isolated_leverage": env.risk_spec.isolated_leverage,
+                            "assumed_maintenance_margin_fraction": ASSUMED_MAINTENANCE_MARGIN_FRACTION,
+                            "assumed_liquidation_surcharge_bps": ASSUMED_LIQUIDATION_SURCHARGE_BPS,
+                            "notional_cap_equity_multiple": min(env.risk_spec.max_notional_equity_multiple,
+                                                                 env.risk_spec.isolated_leverage),
                             "daily_reset_timezone": "UTC",
                             "missing_price_fill": False,
                             "reward": "(equity_after - equity_before) / initial_episode_equity"},

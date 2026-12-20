@@ -100,6 +100,40 @@ class LayaTrainEnvironmentTests(unittest.TestCase):
         env.step(env_module.ACTION_INDEX["LONG"], 0.0)  # zero-size proposal becomes HOLD
         self.assertEqual(env.side, 0)
 
+    def test_isolated_maintenance_liquidation_uses_mark_price_and_one_surcharge(self):
+        for action, adverse_mark in (("LONG", 50.0), ("SHORT", 150.0)):
+            features = make_features(3)
+            bars, marks = make_market(3)
+            marks[T0 + M] = (100.0, max(101.0, adverse_mark),
+                             min(99.0, adverse_mark), adverse_mark)
+            env = env_module.LayaTrainEnv(features, bars, marks, {}, episode_steps=2)
+            env.reset(seed=7)
+            _, _, _, _, info = env.step(env_module.ACTION_INDEX[action], 1.0)
+            self.assertTrue(info["maintenance_liquidation"])
+            self.assertFalse(info["stop_exit"])
+            self.assertEqual(env.side, 0)
+            self.assertGreater(info["liquidation_surcharge"], 0.0)
+            self.assertAlmostEqual(
+                info["liquidation_surcharge"],
+                (info["liquidation_fill_price"] * 0.005
+                 * env_module.ASSUMED_LIQUIDATION_SURCHARGE_BPS / 10_000.0),
+            )
+            before = env.balance
+            _, _, _, _, next_info = env.step(env_module.ACTION_INDEX["HOLD"], 0.0)
+            self.assertFalse(next_info["maintenance_liquidation"])
+            self.assertEqual(next_info["liquidation_surcharge"], 0.0)
+            self.assertEqual(env.balance, before)
+
+    def test_isolated_margin_and_fees_preserve_total_equity_accounting(self):
+        features = make_features(3)
+        bars, marks = make_market(3)
+        env = env_module.LayaTrainEnv(features, bars, marks, {}, episode_steps=2)
+        env.reset(seed=8)
+        start_equity = env._equity(100.0)
+        _, reward, _, _, info = env.step(env_module.ACTION_INDEX["LONG"], 1.0)
+        self.assertAlmostEqual(env._equity(100.0), start_equity - info["entry_cost"])
+        self.assertAlmostEqual(reward, -info["entry_cost"])
+
     def test_missing_expected_funding_settlement_excludes_window(self):
         features = make_features(34)
         bars, marks = make_market(34)

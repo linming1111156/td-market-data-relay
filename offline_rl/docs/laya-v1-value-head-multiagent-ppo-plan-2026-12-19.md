@@ -8,15 +8,15 @@
 
 **训练未获准启动，以下依赖尚未全部通过：**
 
-1. **强平账本未实现。** `laya_v1_env.py` 仍在权益不大于零时抛异常；没有按 V1 固定逐仓 2x 与维持保证金触发线清算的实现。账户查询得到的实时 125x/全仓设置不属于 V1，禁止带入。账户强平费率未知；文档中的 100 bps 是明确标注的模拟压力假设，但尚未接入 V1 环境和运行报告。
+1. **强平假设已接入，仍属模拟近似。** `laya_v1_env.py` 使用 V1 固定逐仓 2x、固定 5% 维持保证金压力假设与一次性 100 bps 强平附加成本；用 mark-price OHLC 判断触发，并在账本/轨迹中单独记因。5% 和 100 bps 都不是用户账户设置或交易所实际费率。多空强平与只扣一次的确定性检查已在 Kaggle GPU 通过；真实随机诊断轨迹未触发强平，需继续保留强平场景单测证据。
 2. **监督 checkpoint 尚未接入。** v70 有 checkpoint 及重载成功的历史证据，但当前原 GPU notebook metadata 没有 kernel/model source，version 78 实际使用随机初始化诊断模型。PPO 初始化 loader 有本地实现，远端文件存在性/hash/加载尚未在当前 notebook 实证。
 3. **PPO Learner 尚未实现。** 当前只有 Actor-Critic、GAE、loss 原语和只采样不更新的 rollout collector；没有将轨迹组批、执行 optimizer 更新、写入新路径 checkpoint 的训练入口。
 4. **验证门未建立。** 旧 Validation 曾参与历史选模，不能作为新鲜 OOS；需要明确一段训练完全未触及且标签成熟的前向时间窗。它用于评估训练结果，不替代上述训练实现依赖。
-5. **本地回归测试无法复跑。** 本机 Python 环境缺少 NumPy、PyTorch 和 zstandard，测试模块导入失败；此前 Kaggle 合成/真实诊断证据保留，但新增强平实现后必须在 Kaggle GPU notebook 上执行相应账本检查。
+5. **本地回归测试无法复跑。** 本机 Python 环境缺少 NumPy、PyTorch 和 zstandard，测试模块导入失败；Kaggle GPU notebook version 79 已运行环境单测 12 项全部通过，并完成真实 Train 诊断。
 
-已确认通过的部分：version 78 的 Funding 66/66 对齐、2,041/2,042 个 Train episode 窗口可用且不补行情；128-step 真实 Train 诊断的费用/Funding/止损计数与奖励净权益差额检查通过。该诊断没有 PPO 更新，不能证明 checkpoint 初始化、强平行为或策略改善。
+已确认通过的部分：version 79 的 12 项环境单测通过；Funding 66/66 对齐、2,041/2,042 个 Train episode 窗口可用且不补行情；128-step 真实 Train 诊断的费用/Funding/止损计数与奖励净权益差额检查通过。诊断用随机初始化策略且没有 PPO 更新，不能证明监督 checkpoint 初始化或策略改善。
 
-**下一步顺序：**先在独立 V1 环境里实现并核算逐仓 2x 的维持保证金触发与一次性 100 bps 模拟附加成本；补确定性账本用例并在原 GPU notebook 实证。然后挂载并只读加载 v70 checkpoint，确认 hash/epoch/参数量和结构加载；接好 PPO learner 后再做 train-only pilot。最后才用新的成熟封存窗与 always-flat、监督 warm start 对照。所有这些完成前不做正式 PPO 参数训练。
+**下一步顺序：**在原 GPU notebook 只读挂载并加载 v70 checkpoint，核对 hash/epoch/参数量和结构；接好 PPO learner 后做 train-only pilot。最后用新的成熟封存窗与 always-flat、监督 warm start 对照。所有这些完成前不做正式 PPO 参数训练。
 
 保留 Kaggle notebook `minglinl99/laya-market-action-transformer-v1` 及其监督学习权重作为基线和初始化来源。不要创建新的 GPU 项目，不覆盖原有训练产物；新实验使用新目录/新 run ID 和新文件名。
 
@@ -179,6 +179,13 @@ Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rol
 - 原 GPU notebook version 77 为 `COMPLETE`。实际 Train 数据再次得到 2,105 个特征、54,349 条 USDM 分钟、54,350 条 mark 分钟和 113 个 Funding 结算。Funding 时间表审计记录 66/66 条原始事件；28 个原始时间偏移在 1–7ms，最大绝对偏差 7ms，按 1,000ms 边界容差归齐后缺失数为 0。
 - 可用窗口从 version 76 的 656 增至 2,041/2,042，唯一排除原因是 1 个 episode 会越过 Train 特征边界。两个 Agent 各完成 64 步，共 128 agent steps 与 128 个唯一决策时点。预检确认没有补行情价格。
 - 该版日志没有输出轨迹内的费用、实际 Funding 现金流、止损及终端平仓计数；这些计数已由 version 78 汇总，详见上方“version 78 真实账本汇总”。正式 PPO 仍受 isolated liquidation 规则未定义这一项阻塞。
+
+### 2026-12-20 version 79 隔离强平账本复核
+
+- 在原 GPU notebook 的环境脚本中实现 V1 逐仓保证金账本，最大名义杠杆仍为 2x。开仓将逐仓保证金从可用余额分离；平仓释放保证金并只结算一次净盈亏与成本，Funding 现金流保留在账户权益且参与强平余额判断。
+- 由于 V1 没有指定交易所档位，环境使用明确标注的**固定 5% 维持保证金模拟假设**，不读取账户实时设置。按逐仓保证金、累计 Funding 和当前持仓解出触发价；以 mark-price 分钟 OHLC 判断是否越线，触发时按触发价或更差的 mark open 成交，并收取标准退出成本和一次性 100 bps 模拟附加成本。
+- 在 Kaggle GPU notebook 运行 12 项环境测试全部通过，新增场景覆盖多空强平触发、mark-price 触发、账户权益拆账和 100 bps 附加成本只扣一次。真实 Train rollout 为 128 steps；该随机诊断样本未触发强平，实际强平成本为 0，因此强平结果由确定性场景测试验证。Funding 66/66 对齐、2,041/2,042 个窗口通过、无行情填补。
+- version 79 为诊断任务，未加载 v70 checkpoint、未执行 PPO optimizer step、未写模型 checkpoint。GPU 配额由 27.85h 降至 27.76h。训练门仍关闭；下一项是只读挂载/加载 v70 监督模型。
 
 ## 文档审查结果
 
