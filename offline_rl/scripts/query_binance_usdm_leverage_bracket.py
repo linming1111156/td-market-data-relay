@@ -3,8 +3,9 @@
 
 Uses only the standard library. Prompts for an API key and secret without
 echoing them, and makes read-only GET requests for leverage brackets, account
-commission rates, and current position-risk settings. Credentials and account
-results are not written to disk. No trading permission is used by this script.
+commission rates, symbol configuration, and current position-risk settings.
+Credentials and account results are not written to disk. No trading permission
+is used by this script.
 """
 from __future__ import annotations
 
@@ -61,6 +62,15 @@ def query_account_inputs(api_key: str, api_secret: str, symbol: str) -> dict:
     if not isinstance(commission, dict) or commission.get("symbol") != symbol:
         raise ValueError(f"No commission-rate response returned for {symbol}")
 
+    config_result = signed_get("/fapi/v1/symbolConfig", {"symbol": symbol},
+                               api_key, api_secret)
+    if isinstance(config_result, dict):
+        config_result = [config_result]
+    if not isinstance(config_result, list):
+        raise ValueError("Unexpected symbol-configuration response type")
+    configs = [row for row in config_result
+               if isinstance(row, dict) and row.get("symbol") == symbol]
+
     position_result = signed_get("/fapi/v3/positionRisk", {"symbol": symbol},
                                  api_key, api_secret)
     if isinstance(position_result, dict):
@@ -72,7 +82,7 @@ def query_account_inputs(api_key: str, api_secret: str, symbol: str) -> dict:
 
     return {"symbol": symbol, "brackets": matching[0]["brackets"],
             "notionalCoef": matching[0].get("notionalCoef"),
-            "commission": commission, "positions": positions}
+            "commission": commission, "configs": configs, "positions": positions}
 
 
 def main() -> int:
@@ -117,6 +127,14 @@ def main() -> int:
                 "buyerCommissionRate", "sellerCommissionRate"):
         if key in commission:
             print(f"{key}: {commission[key]}")
+
+    print("\nCurrent symbol configuration")
+    if not account["configs"]:
+        print("No symbol-configuration row was returned.")
+    else:
+        for row in account["configs"]:
+            fields = ("marginType", "isAutoAddMargin", "leverage", "maxNotionalValue")
+            print(" | ".join(f"{key}={row.get(key, '')}" for key in fields))
 
     print("\nCurrent position-risk settings")
     if not account["positions"]:

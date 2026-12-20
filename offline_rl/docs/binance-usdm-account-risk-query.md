@@ -12,7 +12,8 @@ python3 offline_rl/scripts/query_binance_usdm_leverage_bracket.py
 
 - BTCUSDT 账户维持保证金档位：杠杆上限、notional floor/cap、`maintMarginRatio`、`cum` 及账户系数。
 - 账户普通 maker/taker 费率。
-- BTCUSDT 当前逐仓/全仓模式、杠杆、逐仓保证金、维持保证金、标记价和实际持仓的强平价。无仓位时不会把返回的空仓价格当成有效强平价。
+- BTCUSDT 当前交易对配置：保证金模式、自动追加保证金状态、杠杆和最大名义额。
+- 当前持仓的逐仓保证金、维持保证金、标记价和强平价。无仓位时 Binance 可能不返回 position-risk 行，因此不会有当前强平价；此时交易对设置仍由 symbolConfig 查询。
 
 `commissionRate` 是普通成交费率，不能直接视为强平手续费。Binance 这些查询接口不返回强平手续费率；若要把强平事件成本记到训练账本，还需另找该费率的官方/账户来源，不能用普通 taker 费率代替。
 
