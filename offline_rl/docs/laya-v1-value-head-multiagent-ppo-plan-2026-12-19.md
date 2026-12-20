@@ -121,9 +121,9 @@ Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rol
 
 | 阶段 | 工作 | 通过条件 | 当前状态 |
 | --- | --- | --- | --- |
-| 1. 价值头诊断与设计 | 核对旧输出、checkpoint、标签、执行成本、数据分割；冻结新 `Q(s,a,z)`/PPO 接口 | checkpoint 可读取但保留原件；标签/成本/时间窗口解释一致；列出 unresolved 项 | 代码/文档审查已完成；远端 checkpoint 文件 hash 尚未检查，回放与 episode 规则未通过 |
-| 2. 价值头改造与独立验证 | 新模型类/权重转换，不改旧格式；先冻结 Transformer，只训练新 Actor/Critic 头；不启动市场训练 | PPO 组件检查通过；旧模型可复现；Q 初始化误差可解释；无 held-out 读入 | 本地 Actor-Critic/PPO 原语已实现并通过 3 项合成张量测试；尚未连接市场环境、远端 checkpoint 或训练 |
-| 3. RL 环境与多 Agent 采集 | 冻结唯一 Laya 环境，Agent 用同一权重快照、独立 seed 采轨迹 | 账本/风险/缺口/Funding 单步核对通过；重复市场时段正确计数；轨迹全标 policy version | version 76 已完成 2 Agent × 64 步诊断采样，得到 128 Agent steps、114 个唯一决策时点、14 个重复时点，无 optimizer 更新。审计显示训练时段期望 66 个 Funding，原始数据也有 66 个，其中 38 个精确匹配、28 个晚 1–4ms；缺口被误判后仅 656/2,042 窗口通过。已将环境版号升级并在 1s 容差内映射到 8h 边界，保留原始时间审计；version 77 需确认归齐后缺口和窗口数量。 |
+| 1. 价值头诊断与设计 | 核对旧输出、checkpoint、标签、执行成本、数据分割；冻结新 `Q(s,a,z)`/PPO 接口 | checkpoint 可读取但保留原件；标签/成本/时间窗口解释一致；列出 unresolved 项 | 设计审查已完成；仍保留 Critic 目标、OOS 等未解决边界，详见训练门 |
+| 2. 价值头改造与独立验证 | 新模型类/权重转换，不改旧格式；先冻结 Transformer，只训练新 Actor/Critic 头；不启动市场训练 | PPO 组件检查通过；旧模型可复现；Q 初始化误差可解释；无 held-out 读入 | Actor-Critic/PPO 原语已有合成检查；version 82 从私有 Kaggle 数据集只读加载 v70 checkpoint 成功（epoch 6，93,834 参数，388,736 bytes，hash 记录于 Kaggle 日志），结构加载通过；未更新参数 |
+| 3. RL 环境与多 Agent 采集 | 冻结唯一 Laya 环境，Agent 用同一权重快照、独立 seed 采轨迹 | 账本/风险/缺口/Funding 单步核对通过；重复市场时段正确计数；轨迹全标 policy version | version 79/82 的 12 项环境测试通过；version 82 以 v70 checkpoint 完成 2 Agent × 64 Train steps，Funding 66/66、2,041/2,042 窗口可用、无价格补填；仍是只采样诊断，不代表策略表现 |
 | 4. Actor-Critic 与 PPO | GPU 集中 Learner；当前 policy rollout only；checkpoint 新路径保存 | PPO ratio/GAE/mask 单测通过；复现相同 seed 输出；KL/clip 等诊断可用 | 未开始 |
 | 5. 小规模训练与严格时间外评估 | 少量更新和新鲜封存窗一次性评估 | 多 seed/episode 报告不泄漏；与监督模型/flat 同窗对照且满足风险约束 | 未开始；等待数据、环境和 OOS 依赖 |
 
@@ -186,6 +186,12 @@ Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rol
 - 由于 V1 没有指定交易所档位，环境使用明确标注的**固定 5% 维持保证金模拟假设**，不读取账户实时设置。按逐仓保证金、累计 Funding 和当前持仓解出触发价；以 mark-price 分钟 OHLC 判断是否越线，触发时按触发价或更差的 mark open 成交，并收取标准退出成本和一次性 100 bps 模拟附加成本。
 - 在 Kaggle GPU notebook 运行 12 项环境测试全部通过，新增场景覆盖多空强平触发、mark-price 触发、账户权益拆账和 100 bps 附加成本只扣一次。真实 Train rollout 为 128 steps；该随机诊断样本未触发强平，实际强平成本为 0，因此强平结果由确定性场景测试验证。Funding 66/66 对齐、2,041/2,042 个窗口通过、无行情填补。
 - version 79 为诊断任务，未加载 v70 checkpoint、未执行 PPO optimizer step、未写模型 checkpoint。GPU 配额由 27.85h 降至 27.76h。训练门仍关闭；下一项是只读挂载/加载 v70 监督模型。
+
+### 2026-12-20 version 80–82 checkpoint 接入
+
+- Kaggle kernel output source 未挂载旧 v70 的 `model.pt`；version 80 在 checkpoint 路径检查处停止。将唯一 388,736-byte 权重文件暂存后上传到 Kaggle 私有数据集 `minglinl99/laya-v1-supervised-checkpoint-v70`，CLI 确认文件存在；临时本地模型副本已删除。Notebook 固定引用该 checkpoint 数据集。
+- version 81 已找到模型文件，但因诊断 cell 漏导入 `laya_v1_ppo` 而停止；修复导入后 version 82 完成。真实只读加载记录 epoch 6、93,834 参数、388,736 bytes，SHA-256 `a797e046ceb093d0d7c0c79ebb9e3f354618e4986282c13a26cc28775cd4136b`；`load_supervised_init` 严格结构加载通过，backbone 冻结。version 82 的 12 项环境测试全部通过，128 个 Agent steps，optimizer steps=0、checkpoint_written=false。
+- version 82 保持只读诊断，没有 PPO 学习效果指标。GPU quota 剩余 27.55h（提交时）。下一项为实现并测试集中式 PPO Learner；不得把该诊断误报为训练轮次。
 
 ## 文档审查结果
 
