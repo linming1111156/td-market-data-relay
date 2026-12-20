@@ -156,9 +156,9 @@ Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rol
 
 ### 2026-12-20 监督 checkpoint 只读结构审查
 
-- Kaggle 官方 version 70 状态为 `COMPLETE`。日志包含 `action_decision_training_complete`，设备 Tesla T4，checkpoint 路径为 `/kaggle/working/laya-v1-basic-action-run/decision_head_value_ranked_all/model.pt`，参数量 93,834、best epoch 6。训练脚本以 `{"state_dict", "epoch", "parameter_count", "seed"}` 保存 checkpoint，并在同一运行中立即 `torch.load(..., weights_only=True)` 后 `load_state_dict` 成功；这是 checkpoint 写入和训练后重载的运行证据。
+- Kaggle 官方 version 70 状态为 `COMPLETE`。EgoLite 输出页实际列出 `model.pt`（388.74 kB）及 `training-report.json`（145.36 kB）。日志包含 `action_decision_training_complete`，设备 Tesla T4，checkpoint 路径为 `/kaggle/working/laya-v1-basic-action-run/decision_head_value_ranked_all/model.pt`，参数量 93,834、best epoch 6。训练脚本以 `{"state_dict", "epoch", "parameter_count", "seed"}` 保存 checkpoint，并在同一运行中立即 `torch.load(..., weights_only=True)` 后 `load_state_dict` 成功；这是 checkpoint 写入和训练后重载的运行证据。
 - 从 version 70 Notebook 取出的 `laya_v1_train_action_decision.py` 与当前本地源码逐字一致；当前 PPO loader 用同一个 `ActionDecisionNet` 严格加载 `state_dict`，再复制 Transformer 主干、决策头和值头，另加连续仓位头和动作条件 Critic。因此模型结构和 checkpoint schema 相容。
-- version 78 的 rollout 没有挂载 version 70 checkpoint，仍使用随机初始化诊断模型；本次未校验 checkpoint 二进制的实际 SHA，也未在 `load_supervised_init` 中对远端文件做实际加载。因此 PPO 的监督初始化尚未在 Kaggle 当前输入中实证；正式训练前仍须让原 GPU notebook 能只读访问 version 70 输出并打印文件 hash、epoch、参数量及 loader 成功结果，且不得覆盖原件。
+- Kaggle metadata 的 kernel source 只接收未带版本的 kernel slug，version 78 没有挂载 version 70 输出；它仍使用随机初始化诊断模型。本次未校验 checkpoint 二进制的实际 SHA，也未在 `load_supervised_init` 中对远端文件做实际加载。因此 PPO 的监督初始化尚未在 Kaggle 当前输入中实证；正式训练前仍须让原 GPU notebook 能只读访问 version 70 输出并打印文件 hash、epoch、参数量及 loader 成功结果，且不得覆盖原件。
 
 ### 2026-12-20 version 77 数据覆盖确认
 
