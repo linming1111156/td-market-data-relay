@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import json
 import math
+import time
 from collections import Counter, defaultdict
 from pathlib import Path
 from statistics import mean, median
@@ -45,28 +46,34 @@ def _sample(policy, kind: str, observation: dict, candidate: dict,
     if candidate["name"] == "always_flat":
         return supervised.ACTION_INDEX["HOLD"], 0.0
     device = next(policy.parameters()).device
-    x = observation["x"].to(device)
-    masks = observation["masks"].to(device)
-    portfolio = observation["portfolio"].to(device)
     legal = observation["legal"].to(device).bool()
-    with torch.no_grad():
-        if kind == "ppo":
-            _hidden, logits, position_mean, _position_log_std = policy(x, masks, portfolio)
-        else:
-            _value, logits, _positive = policy(x, masks, portfolio)
-            position_mean = None
-    logits = logits[0].masked_fill(~legal[0], -torch.inf)
-    if candidate["name"] in {"v70_deterministic_half_size", "always_flat"}:
-        action = int(logits.argmax().item())
-    else:
-        temp = max(float(candidate["temperature"]), 1e-6)
-        probs = torch.softmax(logits / temp, dim=-1)
-        mix = float(candidate["uniform_mix"])
-        if mix:
-            uniform = legal[0].to(dtype=probs.dtype)
-            uniform = uniform / uniform.sum()
-            probs = (1.0 - mix) * probs + mix * uniform
+    position_mean = None
+    if kind == "random_uniform":
+        probs = legal[0].to(dtype=torch.float32)
+        probs = probs / probs.sum()
         action = int(torch.multinomial(probs, 1, generator=generator).item())
+    else:
+        x = observation["x"].to(device)
+        masks = observation["masks"].to(device)
+        portfolio = observation["portfolio"].to(device)
+        with torch.no_grad():
+            if kind == "ppo":
+                _hidden, logits, position_mean, _position_log_std = policy(x, masks, portfolio)
+            else:
+                _value, logits, _positive = policy(x, masks, portfolio)
+                position_mean = None
+        logits = logits[0].masked_fill(~legal[0], -torch.inf)
+        if candidate["name"] in {"v70_deterministic_half_size", "always_flat"}:
+            action = int(logits.argmax().item())
+        else:
+            temp = max(float(candidate["temperature"]), 1e-6)
+            probs = torch.softmax(logits / temp, dim=-1)
+            mix = float(candidate["uniform_mix"])
+            if mix:
+                uniform = legal[0].to(dtype=probs.dtype)
+                uniform = uniform / uniform.sum()
+                probs = (1.0 - mix) * probs + mix * uniform
+            action = int(torch.multinomial(probs, 1, generator=generator).item())
     if action not in ppo.OPEN_ACTIONS:
         return action, 0.0
     if candidate["size"] == "half":
@@ -153,6 +160,7 @@ def _summary(episodes: list[dict]) -> dict:
 
 def run_search(env_factory, ppo_model, supervised_model, *, output_dir: Path,
                max_windows: int = 32, elite_fraction: float = 0.10,
+               random_trajectories_per_window: int = 128,
                seed: int = 20261450) -> dict:
     if not torch.cuda.is_available():
         raise RuntimeError("trajectory search requires the Kaggle CUDA device")
@@ -167,6 +175,7 @@ def run_search(env_factory, ppo_model, supervised_model, *, output_dir: Path,
     ppo_model.eval()
     supervised_model.eval()
     all_episodes = []
+    started_at = time.monotonic()
     for candidate_index, candidate in enumerate(SEARCH_CANDIDATES):
         policy = ppo_model if candidate["kind"] == "ppo" else supervised_model
         for split_name, subset in (("discovery", discovery_starts), ("verification", verification_starts)):
@@ -175,14 +184,48 @@ def run_search(env_factory, ppo_model, supervised_model, *, output_dir: Path,
                 episode = _run_episode(env_factory, template, start, candidate, policy, episode_seed)
                 episode["window_split"] = split_name
                 all_episodes.append(episode)
+    random_candidate = {
+        "name": "uniform_random_actions_and_sizes",
+        "kind": "random_uniform",
+        "temperature": 1.0,
+        "uniform_mix": 1.0,
+        "size": "random",
+    }
+    randomized_episodes = []
+    global_window_index = {start: index for index, start in enumerate(starts)}
+    for split_name, subset in (("discovery", discovery_starts), ("verification", verification_starts)):
+        for window_index, start in enumerate(subset):
+            window_episodes = []
+            for trajectory_index in range(random_trajectories_per_window):
+                episode_seed = seed + 2_000_000 + global_window_index[start] * 10_000 + trajectory_index
+                episode = _run_episode(env_factory, template, start, random_candidate,
+                                       ppo_model, episode_seed)
+                episode["window_split"] = split_name
+                randomized_episodes.append(episode)
+                window_episodes.append(episode)
+            print(json.dumps({
+                "event": "laya_v1_random_trajectory_progress",
+                "split": split_name,
+                "window_index": window_index + 1,
+                "window_count": len(subset),
+                "trajectories_in_window": len(window_episodes),
+                "random_trajectories_completed": len(randomized_episodes),
+                "random_trajectory_total": len(starts) * random_trajectories_per_window,
+                "elapsed_seconds": round(time.monotonic() - started_at, 1),
+                "device": torch.cuda.get_device_name(0),
+            }, sort_keys=True), flush=True)
     discovery = defaultdict(list)
     verification = defaultdict(list)
     for episode in all_episodes:
         (discovery if episode["window_split"] == "discovery" else verification)[episode["candidate"]].append(episode)
+    random_discovery = [row for row in randomized_episodes if row["window_split"] == "discovery"]
+    random_verification = [row for row in randomized_episodes if row["window_split"] == "verification"]
     candidate_discovery = {name: _summary(rows) for name, rows in discovery.items()}
     candidate_verification = {name: _summary(rows) for name, rows in verification.items()}
+    candidate_discovery[random_candidate["name"]] = _summary(random_discovery)
+    candidate_verification[random_candidate["name"]] = _summary(random_verification)
     # Candidate selection uses discovery windows only. A hard drawdown breach is ineligible.
-    eligible = [name for name in discovery
+    eligible = [name for name in candidate_discovery
                 if candidate_discovery[name]["max_drawdown_fraction"] <= 0.15]
     ranking = sorted(
         eligible or list(discovery),
@@ -200,7 +243,8 @@ def run_search(env_factory, ppo_model, supervised_model, *, output_dir: Path,
                                seed + 900_000 + window_index)
         episode["window_split"] = "verification" if start in verification_starts else "discovery"
         flat_episodes.append(episode)
-    elite_pool = [row for row in all_episodes if row["window_split"] == "discovery"]
+    search_episodes = all_episodes + randomized_episodes
+    elite_pool = [row for row in search_episodes if row["window_split"] == "discovery"]
     elite_pool.sort(key=lambda row: (
         row["max_drawdown_fraction"] > 0.15,
         row["net_return_bps"],
@@ -212,21 +256,35 @@ def run_search(env_factory, ppo_model, supervised_model, *, output_dir: Path,
     output_dir.mkdir(parents=True)
     archive = output_dir / "all-trajectories.jsonl.gz"
     with gzip.open(archive, "wt", encoding="utf-8") as stream:
-        for row in all_episodes + flat_episodes:
+        for row in search_episodes + flat_episodes:
             stream.write(json.dumps(row, separators=(",", ":"), allow_nan=False) + "\n")
     report = {
         "schema": "laya_v1_train_trajectory_search_v1",
         "split": "train_only",
-        "trajectory_count": len(all_episodes) + len(flat_episodes),
-        "search_candidate_trajectory_count": len(all_episodes),
+        "trajectory_count": len(search_episodes) + len(flat_episodes),
+        "search_candidate_trajectory_count": len(search_episodes),
+        "randomized_trajectory_count": len(randomized_episodes),
+        "random_trajectories_per_window": random_trajectories_per_window,
+        "randomized_trajectory_policy": random_candidate,
         "always_flat_reference_trajectory_count": len(flat_episodes),
-        "transition_count": sum(len(row["steps"]) for row in all_episodes + flat_episodes),
+        "transition_count": sum(len(row["steps"]) for row in search_episodes + flat_episodes),
         "unique_market_windows": len(starts),
         "discovery_windows": len(discovery_starts),
         "verification_windows": len(verification_starts),
-        "candidate_definitions": list(SEARCH_CANDIDATES),
+        "candidate_definitions": list(SEARCH_CANDIDATES) + [random_candidate],
         "candidate_discovery_scores": candidate_discovery,
         "candidate_verification_scores": candidate_verification,
+        "randomized_window_scores": {
+            split_name: {
+                str(start): _summary([row for row in rows
+                                      if row["window_start_index"] == start])
+                for start in subset
+            }
+            for split_name, rows, subset in (
+                ("discovery", random_discovery, discovery_starts),
+                ("verification", random_verification, verification_starts),
+            )
+        },
         "always_flat_discovery": _summary([row for row in flat_episodes if row["window_split"] == "discovery"]),
         "always_flat_verification": _summary([row for row in flat_episodes if row["window_split"] == "verification"]),
         "selected_candidate_from_discovery_only": best_candidate,
@@ -235,6 +293,8 @@ def run_search(env_factory, ppo_model, supervised_model, *, output_dir: Path,
         "elite_trajectory_count": elite_count,
         "elite_trajectory_ids": elite_ids,
         "elite_selection_rule": "top discovery-window episode net return after costs, excluding max drawdown above 15%; verification windows are never used for selection",
+        "elite_trajectories_are_training_labels": False,
+        "episode_count_is_not_independent_market_sample_count": True,
         "learning_performed": False,
         "optimizer_update_performed": False,
         "validation_read": False,
