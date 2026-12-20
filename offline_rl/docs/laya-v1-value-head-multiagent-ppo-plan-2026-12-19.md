@@ -2,7 +2,7 @@
 
 ## 状态与边界
 
-本文件是当前 RL 改造的主设计文档，覆盖先前“三头 + 联合策略层”的方案。已新增隔离的 Actor-Critic/PPO 原语和同策略快照 rollout 收集器；未改旧监督模型实现、核心数据格式或 checkpoint，尚未启动参数训练。version 76 的多 Agent 真实数据诊断发现 28 个 Funding 时间戳比 8h 整点晚 1–7ms，被精确匹配误判为缺口。version 77 验证 1 秒以内的边界归齐后 66/66 Funding 可用、2,041/2,042 个窗口可用；为核实逐笔账本计数，version 78 将仅补充日志汇总，不训练。
+本文件是当前 RL 改造的主设计文档，覆盖先前“三头 + 联合策略层”的方案。已新增隔离的 Actor-Critic/PPO 原语和同策略快照 rollout 收集器；未改旧监督模型实现、核心数据格式或 checkpoint，尚未启动参数训练。version 78 已完成真实 Train rollout 账本诊断：Funding 66/66 可用，2,041/2,042 个窗口通过；费用、Funding 现金流和止损计数均已记录。正式 PPO 暂停在 isolated maintenance-margin/liquidation 规则尚未定义。
 
 保留 Kaggle notebook `minglinl99/laya-market-action-transformer-v1` 及其监督学习权重作为基线和初始化来源。不要创建新的 GPU 项目，不覆盖原有训练产物；新实验使用新目录/新 run ID 和新文件名。
 
@@ -144,7 +144,15 @@ Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rol
 - 真实 Funding 审计：Train 时段有 66 个预期 8h 结算时刻，原始数据包含 66 条；38 条时间戳完全相同，28 条比整点晚 1–7ms。严格整数时间键造成 28 个漏匹配，进而把 1,385 个包含这些时刻的窗口排除。数据中并非丢了 28 笔 Funding；这是 API 返回毫秒时间与模拟器边界比较的精度问题。
 - 环境读取 Funding 时仅将距最近 8h 边界不超过 1,000ms 的事件归到该边界，保留原始时间供审计；超过容差的行仍不会被静默挪动。version 77 验证对齐后缺失 0 个预期结算、可用 2,041/2,042 个窗口（最后 1 个越界）。环境版本为 `laya-v1-train-ledger-2-funding-ms-alignment`。
 - 128 个 Agent steps、114 个唯一市场时点、两个各 64 步 episode，14 次为不同 Agent 重叠时点；策略是随机初始化诊断快照，不构成效果基线。训练 cell 保持关闭，optimizer steps=0、checkpoint_written=false；官方额度仍已用 1.92h、剩余 28.08h。
-- 执行规则日志确认手续费每边 10 bps、滑点每边 5 bps、100 bps 止损、2x 名义上限、UTC 日亏限制及不填充缺失价格。真实轨迹已完成，细分费用/止损/终止触发计数仍需读取 rollout summary 进一步核对；isolated 强平价仍未定义，故不能开始正式 PPO。
+- 执行规则日志确认手续费每边 10 bps、滑点每边 5 bps、100 bps 止损、2x 名义上限、UTC 日亏限制及不填充缺失价格。version 78 真实轨迹计数已汇总；isolated 强平价仍未定义，故不能开始正式 PPO。
+
+### 2026-12-20 version 78 真实账本汇总
+
+- Kaggle CLI 状态为 `COMPLETE`。依旧是同一原 GPU notebook、两个 Agent、每个 64 步；128 agent steps、128 个唯一市场决策时点。策略是固定种子随机初始化诊断快照，不是训练结果或基线。`optimizer_steps=0`、`checkpoint_written=false`。
+- Funding 与窗口：预期 66 个结算时刻，原始 66 条；28 条原始 timestamp 比整点晚 1–7ms，最大 7ms，在 1,000ms 容差内对齐后缺失 0。2,041/2,042 个 Train 窗口可用，剩余 1 个越过 Train 边界。USDM 54,349 分钟、mark 54,350 分钟；没有缺价填充。
+- 两 Agent 合计执行 128 步：LONG 31、SHORT 12、HOLD 43、CLOSE 42。入场费+滑点合计 0.01481289，退出费+滑点合计 0.0144736058，均以 episode 初始权益为 1 的账户权益单位计。Funding 现金流事件 2 次，净额 −0.0000016961。
+- 100 bps 止损触发 1 次，gap-through 0 次。两个 episode 均以空仓结束，因此真实轨迹中终端强制平仓次数为 0；episode-end 关闭持仓的代码分支由合成确定性用例验证。缺价补填次数为 0。
+- 本次 GPU quota：已用 2.09h、剩余 27.91h。以上是环境与账本验证，不代表策略收益；监督训练和参数训练仍未开始。正式训练仍需先确定 isolated maintenance margin/liquidation 规则。
 
 ### 2026-12-20 version 77 数据覆盖确认
 
