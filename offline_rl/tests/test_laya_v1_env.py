@@ -16,13 +16,14 @@ T0 = 1_800_000_000_000
 
 
 def make_features(count, start=T0):
+    lengths = {"1m": 60, "15m": 48, "1h": 24, "4h": 6}
     rows = []
     for i in range(count):
         rows.append({
             "decision_time_ms": start + i * env_module.DECISION_MS,
-            "frequencies": {name: [[0.0] * 8 for _ in range(60)]
+            "frequencies": {name: [[0.0] * 8 for _ in range(lengths[name])]
                             for name in env_module.FREQUENCIES},
-            "attention_masks": {name: [False] * 59 + [True]
+            "attention_masks": {name: [False] * (lengths[name] - 1) + [True]
                                 for name in env_module.FREQUENCIES},
         })
     return rows
@@ -104,6 +105,7 @@ class LayaTrainEnvironmentTests(unittest.TestCase):
         self.assertEqual(env.preflight["eligible_windows"], 0)
         self.assertGreater(env.preflight["excluded_window_reasons"][
             "missing_expected_funding_settlement"], 0)
+        self.assertGreater(env.preflight["funding_schedule_audit"]["missing_expected_times"], 0)
 
     def test_episode_window_cannot_extend_beyond_train_decision_boundary(self):
         features = make_features(2)
@@ -146,6 +148,17 @@ class LayaTrainEnvironmentTests(unittest.TestCase):
                             for step in trajectory["steps"]))
         self.assertEqual(trajectory["steps"][-1]["environment_version"],
                          env_module.ENVIRONMENT_VERSION)
+
+    def test_multifrequency_lookbacks_are_padded_to_model_token_count(self):
+        feature = make_features(1)[0]
+        x, masks = env_module.market_tensor(feature)
+        self.assertEqual(tuple(x.shape), (1, 4, 60, 8))
+        self.assertEqual(tuple(masks.shape), (1, 4, 60))
+        self.assertEqual(int(masks[0, 0].sum()), 1)
+        self.assertEqual(int(masks[0, 1].sum()), 1)
+        self.assertFalse(bool(masks[0, 1, 59]))
+        self.assertFalse(bool(masks[0, 2, 59]))
+        self.assertFalse(bool(masks[0, 3, 59]))
 
 
 if __name__ == "__main__":

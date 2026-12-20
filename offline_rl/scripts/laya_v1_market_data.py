@@ -56,6 +56,8 @@ def parse_kline_row(row: dict, market: str) -> tuple[Bar | None, str | None]:
     """Return only closed 1m bars; control events and non-kline frames are ignored."""
     if row.get("record_type") != "market_frame":
         return None, None
+    if row.get("accepted_for_sequence") is False or row.get("accepted_for_book") is False:
+        return None, None
     raw_frame = row.get("raw_frame")
     if not isinstance(raw_frame, str):
         return None, "missing_raw_frame"

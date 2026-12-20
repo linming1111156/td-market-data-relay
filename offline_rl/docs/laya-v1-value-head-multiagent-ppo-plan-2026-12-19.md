@@ -2,7 +2,7 @@
 
 ## 状态与边界
 
-本文件是当前 RL 改造的主设计文档，覆盖先前“三头 + 联合策略层”的方案。已新增隔离的 Actor-Critic/PPO 原语和同策略快照 rollout 收集器；未改旧监督模型实现、核心数据格式或 checkpoint，未启动市场轨迹采集或参数训练。发现的标签、回放与时间切分问题必须先解决并记录，再进入小规模 PPO。
+本文件是当前 RL 改造的主设计文档，覆盖先前“三头 + 联合策略层”的方案。已新增隔离的 Actor-Critic/PPO 原语和同策略快照 rollout 收集器；未改旧监督模型实现、核心数据格式或 checkpoint，尚未启动参数训练。真实 Train rollout 的接线诊断正在修复 version 75 暴露的 token 长度错误；账本费用、Funding、缺口、止损和 episode 结束逻辑仍需真实数据诊断确认后，才可进入 PPO。
 
 保留 Kaggle notebook `minglinl99/laya-market-action-transformer-v1` 及其监督学习权重作为基线和初始化来源。不要创建新的 GPU 项目，不覆盖原有训练产物；新实验使用新目录/新 run ID 和新文件名。
 
@@ -109,7 +109,7 @@ Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rol
 | --- | --- | --- | --- |
 | 1. 价值头诊断与设计 | 核对旧输出、checkpoint、标签、执行成本、数据分割；冻结新 `Q(s,a,z)`/PPO 接口 | checkpoint 可读取但保留原件；标签/成本/时间窗口解释一致；列出 unresolved 项 | 代码/文档审查已完成；远端 checkpoint 文件 hash 尚未检查，回放与 episode 规则未通过 |
 | 2. 价值头改造与独立验证 | 新模型类/权重转换，不改旧格式；先冻结 Transformer，只训练新 Actor/Critic 头；不启动市场训练 | PPO 组件检查通过；旧模型可复现；Q 初始化误差可解释；无 held-out 读入 | 本地 Actor-Critic/PPO 原语已实现并通过 3 项合成张量测试；尚未连接市场环境、远端 checkpoint 或训练 |
-| 3. RL 环境与多 Agent 采集 | 冻结唯一 Laya 环境，Agent 用同一权重快照、独立 seed 采轨迹 | 账本/风险/缺口/Funding 单步核对通过；重复市场时段正确计数；轨迹全标 policy version | 新 `laya_v1_env.py` 已接 Train 特征和 market/mark/Funding ledger，收集脚本已连上；12 项合成检查通过。Kaggle version 74 已提交但仍 QUEUED，真实 Train 窗口计数/rollout 未返回；未启动参数训练 |
+| 3. RL 环境与多 Agent 采集 | 冻结唯一 Laya 环境，Agent 用同一权重快照、独立 seed 采轨迹 | 账本/风险/缺口/Funding 单步核对通过；重复市场时段正确计数；轨迹全标 policy version | Kaggle version 75 已完成数据准备与环境预检：2,105 Train 特征、54,349 USDM 分钟、54,350 mark 分钟、113 Funding 结算；2,042 个候选窗口中 656 个通过，1,385 个因缺预期 Funding 排除、1 个越界。随后在首个 rollout reset 因 15m 输入为 48 tokens 而模型要求 60 失败。已修正为零填充至模型长度并新增 Funding 时间表审计；修正待 version 76 真实运行确认。未启动参数训练。 |
 | 4. Actor-Critic 与 PPO | GPU 集中 Learner；当前 policy rollout only；checkpoint 新路径保存 | PPO ratio/GAE/mask 单测通过；复现相同 seed 输出；KL/clip 等诊断可用 | 未开始 |
 | 5. 小规模训练与严格时间外评估 | 少量更新和新鲜封存窗一次性评估 | 多 seed/episode 报告不泄漏；与监督模型/flat 同窗对照且满足风险约束 | 未开始；等待数据、环境和 OOS 依赖 |
 
@@ -120,7 +120,7 @@ Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rol
 - 已运行 PPO 原语与 rollout 单测：5 项通过。它们验证采样可重算、策略版本隔离、episode 完整性和重复时间计数；不代表真实行情模拟账本正确。
 - Kaggle 只读状态核查：现有 `minglinl99/laya-market-action-transformer-v1` 为 `COMPLETE`；日志没有当前训练运行证据。官方 GPU quota 查询时间为 2026-12-19（本地时区），剩余 28.25h / 30h，刷新时间 2026-12-26 00:00 UTC。检查未提交 notebook 或启动任务。
 - 当前工作区没有本地模型 checkpoint、Train feature、USDM/mark 数据库或 Funding 文件，因此无法执行真实市场 rollout。Kaggle notebook 现有输入 metadata 指向市场数据集，但实际 checkpoint 是否仍挂载、版本及 Train feature 产物尚未实证。
-- 当时训练门未通过的原因是旧 Validation replay 不能充当 PPO 环境；本轮已新增 Train-only 环境并通过合成账本核对。训练门仍关闭，等待 Kaggle version 74 对真实 Train 行情/Funding coverage 和多 Agent 诊断轨迹完成运行与日志检查。
+- 当时训练门未通过的原因是旧 Validation replay 不能充当 PPO 环境；本轮已新增 Train-only 环境。2026-12-20 官方 CLI 确认 Kaggle version 75 为 `ERROR`，日志定位到多频率 token 长度；真实费用/Funding/缺口/止损/终止行为尚未由 rollout 实证。修正后的 version 76 仅用于诊断采集，不更新参数或覆盖 checkpoint。训练门继续关闭。
 
 ## 2026-12-19 Laya Train 账本接入与规则核对
 
@@ -129,7 +129,13 @@ Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rol
 - Funding 在每个 15m transition 的结束边界、下一动作前入账：边界前已持仓则结算；正好在边界开仓不收该次 Funding；若下一动作选择 CLOSE，先结算再平仓，避免漏扣/漏收。
 - 止损按分钟 USDM high/low 触发。穿越止损价时用该分钟 open 作为更差成交价；否则用止损价。缺 USDM/mark 的分钟不模拟、不造价，窗口在采集前剔除。episode 最后持仓使用最后一分钟 USDM close 平仓并收费，不拿 mark close 伪装成交。
 - 每步奖励严格是 `(equity_after - equity_before) / initial_episode_equity`；账户权益按 mark-price 逐分钟更新，已包含费用、Funding、未实现/已实现盈亏。采集器再次核对奖励等于权益增量。
-- 13 项 PPO/rollout/environment 合成检查通过，覆盖 round-trip fee、Funding 边界与符号、缺口遮罩、止损 gap-through、Train 边界、episode 终止平仓和真实环境到 rollout 的接口。Kaggle version 74 运行仍是 `QUEUED`，Quota 28.25h 未变化；目前没有真实数据覆盖计数或 rollout 结果。
+- 13 项 PPO/rollout/environment 合成检查通过，覆盖 round-trip fee、Funding 边界与符号、缺口遮罩、止损 gap-through、Train 边界、episode 终止平仓和真实环境到 rollout 的接口。随后真实环境首次运行于 version 75，确认数据准备成功并返回上述 656 个可用窗口，但 rollout 接口在输入张量化时失败。修正已同步至原 GPU notebook；本地测试因机器未安装 NumPy/PyTorch 未能复跑。官方额度查询：已用 1.92h / 剩余 28.08h（截至 2026-12-20）；version 75 未启动模型参数更新，也未写 checkpoint。
+
+### 2026-12-20 version 75 失败审查与修正
+
+- Kaggle CLI 状态为 `KernelWorkerStatus.ERROR`。日志栈指向 `LayaTrainEnv.reset → _observation → market_tensor`：旧代码把所有频率的特征窗口都要求为 60 tokens，但特征生成器实际输出 1m/15m/1h/4h 为 60/48/24/6。监督训练和旧 replay 都使用 60 长度的零张量，将已有 token 放在索引起始处、其余位置保持零并在 mask 中标记无效。
+- 修正后的环境按相同布局将不同频率补齐到 60；同时拒绝特征与 mask 长度不一致、超长及非有限 token。新增 Train 全时间范围 Funding 结算时刻审计，便于分辨 1,385 个窗口剔除是否源于真实结算缺口。该审计结果尚未运行产出。
+- 原 notebook 内嵌的 12 个 Python 脚本与本地源逐文件一致，诊断 cell 编译成功；notebook metadata 仍是原私有 GPU kernel，输入数据集设置未变。当前本机缺少 NumPy/PyTorch，无法运行本地 Python 单测；Kaggle version 76 需用 CUDA 上的只读 rollout 诊断确认修正。GPU quota 28.08h；没有模型训练、优化器更新或 checkpoint 写入。
 - 未定义交易所维持保证金率和强平价。环境限制名义杠杆并在权益不大于零时停止并报错，不伪造强平；此项仍需在正式训练前补齐/明确。该检查仅用随机初始化快照验证输入和账本，不是模型表现基线；PPO optimizer steps 为 0，监督训练和 checkpoint 写入关闭。
 
 ## 文档审查结果

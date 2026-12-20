@@ -45,8 +45,12 @@ def market_tensor(feature: dict) -> tuple[torch.Tensor, torch.Tensor]:
     for i, name in enumerate(FREQUENCIES):
         vectors = feature["frequencies"][name]
         valid_rows = feature["attention_masks"][name]
-        if len(vectors) != train.MAX_TOKENS or len(valid_rows) != train.MAX_TOKENS:
-            raise ValueError(f"{name} feature length does not match model token count")
+        if len(vectors) != len(valid_rows) or len(vectors) > train.MAX_TOKENS:
+            raise ValueError(f"{name} feature and mask lengths are inconsistent")
+        # Existing feature windows intentionally have different lookbacks
+        # (1m=60, 15m=48, 1h=24, 4h=6). As in the supervised replay, place
+        # available tokens from index zero and leave the remaining model slots
+        # zero-filled/masked.
         for j, (vector, valid) in enumerate(zip(vectors, valid_rows, strict=True)):
             if valid and vector is not None:
                 if len(vector) != 8 or not all(math.isfinite(float(value)) for value in vector):
@@ -160,11 +164,28 @@ class LayaTrainEnv:
                 excluded["missing_expected_funding_settlement"] += 1
                 continue
             eligible.append(index)
+        train_start, train_end = self.times[0], self.times[-1]
+        expected_train_funding = self._expected_funding_times(train_start, train_end)
+        expected_set = set(expected_train_funding)
+        actual_train_funding = sorted(t for t in self.funding if train_start < t <= train_end)
+        missing_train_funding = [t for t in expected_train_funding if t not in self.funding]
+        unexpected_train_funding = [t for t in actual_train_funding if t not in expected_set]
         return eligible, {"train_feature_rows": len(self.features),
                           "episode_steps": self.episode_steps,
                           "candidate_windows": max(0, len(self.features) - self.episode_steps + 1),
                           "eligible_windows": len(eligible),
                           "excluded_window_reasons": dict(excluded),
+                          "funding_schedule_audit": {
+                              "expected_8h_settlements_in_train_span": len(expected_train_funding),
+                              "observed_settlements_in_train_span": len(actual_train_funding),
+                              "observed_at_expected_times": len(expected_train_funding) - len(missing_train_funding),
+                              "missing_expected_times": len(missing_train_funding),
+                              "first_missing_expected_times_ms": missing_train_funding[:12],
+                              "observed_off_8h_schedule_times": len(unexpected_train_funding),
+                              "first_observed_off_schedule_times_ms": unexpected_train_funding[:12],
+                              "first_observed_settlement_ms": actual_train_funding[0] if actual_train_funding else None,
+                              "last_observed_settlement_ms": actual_train_funding[-1] if actual_train_funding else None,
+                          },
                           "missing_prices_are_filled": False,
                           "funding_schedule_hours": 8,
                           "split_read": "train_features.jsonl only"}
