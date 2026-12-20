@@ -2,7 +2,7 @@
 
 ## 状态与边界
 
-本文件是当前 RL 改造的主设计文档。version 84/89 两轮 PPO 曾从规则动作/价值头 warm-start；version 86 结果低于空仓，version 88 诊断出动作头不选 LONG。version 90 已改为规则标签只作诊断，PPO Actor、仓位头和 Critic 独立初始化；version 91 核对动作分布；version 92 把 8 条同策略 rollout 存入 Kaggle；version 95 通过私有历史数据集加载 v92 checkpoint，追加 32 条新轨迹并完成 PPO 更新。两轮都未产生新的 OOS 收益结果。
+本文件是当前 RL 改造的主设计文档。version 84/89 两轮 PPO 曾从规则动作/价值头 warm-start；version 86 结果低于空仓，version 88 诊断出动作头不选 LONG。version 90 已改为规则标签只作诊断，PPO Actor、仓位头和 Critic 独立初始化；version 91 核对动作分布；version 92 把 8 条同策略 rollout 存入 Kaggle；version 95 通过私有历史数据集加载 v92 checkpoint，追加 32 条新轨迹并完成 PPO 更新；version 98 在 Kaggle 对 v92/v95 轨迹完成只读优势与回报拆分。没有产生新的 OOS 收益结果。
 
 ### 当前训练门（2026-12-20 复核）
 
@@ -21,7 +21,7 @@
 
 已确认通过的部分：version 79/82 的账本场景、version 83/84 的 19 项 PPO 基础测试及 version 86 的 20 项测试通过；version 90 完成独立头训练，version 91 核对动作分布，version 92 保存完整轨迹并对该新批次完成 32 个 optimizer steps。version 86 的收益低于空仓基线；version 90–95 没有新策略收益评估。
 
-**下一步：**保留 version 92 与 95 的每轮 checkpoint/轨迹档案；不要把历史轨迹混入 PPO batch。version 95 的训练集 argmax 仍严重偏 LONG（1,833/2,105），先做 Train-only 的 Q/回报校准和动作偏向诊断，再决定下一轮的明确实验假设；下一轮 32 个 Agent 的 seed 从 20261322 开始。version 86 sealed-forward 已看过，不能复用作 OOS；策略效果只能等新的成熟前向窗口与 always-flat、v70 同窗一次性对照。
+**下一步：**保留 version 92 与 95 的每轮 checkpoint/轨迹档案；不要把历史轨迹混入 PPO batch。version 95 的训练集 argmax 仍严重偏 LONG（1,833/2,105）。version 98 发现 Learner 用 action-conditioned Q 当作 GAE 的 V(s) baseline；这是 PPO 优势估计实现缺陷。下一步先改成独立 V(s) baseline，再用新 fresh on-policy batch 小步验证；不要继续沿用旧 Actor 做主模型。下一轮 seed 计划从 20261322 开始。version 86 sealed-forward 已看过，不能复用作 OOS；策略效果只能等新的成熟前向窗口与 always-flat、v70 同窗一次性对照。
 
 保留 Kaggle notebook `minglinl99/laya-market-action-transformer-v1` 及其监督学习权重作为基线和初始化来源。不要创建新的 GPU 项目，不覆盖原有训练产物；新实验使用新目录/新 run ID 和新文件名。
 
@@ -267,3 +267,14 @@ Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rol
 - 4 epochs、64 minibatch，完成 128 个 optimizer steps。旧 log-prob/Q 重算最大误差分别为 `9.54e-7` 与 `1.34e-7`；策略哈希发生变化。所有 32 条本轮探索 episode 的回报都为负。动作采样为 LONG 424、SHORT 243、HOLD 806、CLOSE 575；这是更新前 rollout 分布，不是更新后策略收益。
 - 更新后在相同 2,105 个 Train 空仓状态上的 argmax 为 LONG 1,833、HOLD 269、SHORT 3，均值概率 LONG 45.53%、SHORT 29.84%、HOLD 24.64%。强 LONG 偏向仍在；本轮未读 sealed-forward，也未测 OOS 收益，不能判为策略改善。
 - Kaggle `/kaggle/working/laya-v1-reward-driven-20261220T061432Z/` 保存了 checkpoint、run report、rollout manifest 和完整轨迹。跨轮历史为 40 个 episode；私有数据集 version 2 已追加 version 95 每轮档案（完整含 32 条轨迹与 checkpoint）。GPU quota 完成后为 3.39h 已用、26.61h 剩余。
+
+
+### 2026-12-20 version 98 PPO 根因诊断（只读，无权重更新）
+
+- Kaggle `version 98` 只读取私有历史数据集中 v92 与 v95 两批 Train rollout；未采新轨迹、未运行 optimizer，也未读取 sealed-forward。
+- **负回报主要来自成本。**v92 的 8 条探索轨迹均为负，平均 `-140.88 bps/episode`；总净回报 `-1,127.07 bps`，费用/滑点 `-1,178.29 bps`，扣成本和 Funding 前价格损益 `+50.53 bps`，Funding `+0.69 bps`。本批有 155 次开仓、144 次模型平仓、7 次止损。随机探索的价格收益基本被频繁换手成本吃掉。
+- v95 的 32 条探索轨迹也全为负，平均 `-173.81 bps/episode`；总净回报 `-5,561.80 bps`，费用/滑点 `-4,979.25 bps`，扣成本和 Funding 前价格损益 `-580.30 bps`，Funding `-2.26 bps`。有 628 次开仓、575 次模型平仓、35 次止损。回报是采样 rollout 的 pre-update 结果，不是更新后策略表现。
+- **LONG 偏向在 v92 首次 PPO 更新中形成。**v92 batch 的采样 LONG/SHORT 各 77/78 次、覆盖 500 个唯一市场时点；按当前 GAE 计算，LONG 平均标准化优势 `+0.462`、正优势比例 72.7%，SHORT 为 `-0.775`、正优势比例 16.7%。虽然两者的原始平均 GAE 优势都为负，LONG 仍明显“少差于 batch 平均”，PPO 因此提升 LONG 概率；更新后 2,105 个 Train 空仓状态中 1,798 个 argmax 为 LONG。v95 rollout 的 flat-state LONG 平均标准化优势 `-0.126`，SHORT `+0.046`，但模型已继承 v92 的强 LONG 偏向，更新后 LONG argmax 仍有 1,833/2,105。
+- **确认一个 GAE 实现缺陷。**`laya_v1_learner.py` 把 action-conditioned `Q(s,a,size)` 当成 GAE 的状态价值 `V(s)`：用 `r + gamma*Q(s',a',z') - Q(s,a,z)` 构造 TD residual。标准 GAE 的 baseline 应是与当前动作无关的 `V(s)`；action-conditioned Q 不能直接代替它。v92 Q 均值约 `+1,686 bps`，同批实际 return-to-go 均值约 `-73 bps`，平均高估约 `1,759 bps`；v95 仍高估约 `1,266 bps`。未校准 Q 进入优势估计，为首轮动作更新提供了很差的基线。
+- **修正方向：**增加独立 `V(s)` baseline，使用它计算 GAE 和 Actor advantage；保留 `Q(s,a,size)` 作为平级 Critic 输出，用实际 on-policy return 单独训练/诊断。旧 v92/v95 Actor checkpoint 留作对照，不作为修正后的主策略初始化。先用 Train-only 新 batch 比较 advantage、Critic 校准和动作分布；前向评估等根因修复并冻结后再做。
+- version 98 是诊断任务。Kaggle 状态 `COMPLETE`；quota 为 3.61h 已用、26.39h 剩余。
