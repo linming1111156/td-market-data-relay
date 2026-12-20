@@ -15,7 +15,8 @@
 - v100 更新后 V(s) 对实际回报到期均值 −74.42 bps 的 MAE 为 988.76 bps，平均低估 987.75 bps；Q 的 GAE 目标 MAE 为 335.62 bps，但对实际回报的 MAE 仍为 857.99 bps，平均低估 854.80 bps。GAE 目标均值 −780.45 bps 与实际回报均值差约 706 bps，说明当前 value baseline 将 GAE 目标明显拖低；Q 对 GAE 目标的拟合好转不等于 Q 学会预测真实回报。
 - v100 在 Validation 上用 11 个不重叠 episode（704 个决策点）比较 v99、v70 和 always-flat。v99 学习仓位均值 −104.25 bps、1/11 episode 为正；v70 全仓均值 −124.84 bps、1/11 为正；always-flat 为 0。v99 对 v70 全仓的配对均值差 +20.59 bps，但中位差 −19.06 bps，只有 4/11 episode 胜出，不能视为稳定改善。
 - v101 固定仓位消融在同 11 个 Validation episode 上显示：v70 50% 仓位均值 −78.80 bps；v99 固定 50% 为 −105.78 bps，固定 100% 为 −133.64 bps，学习仓位为 −104.25 bps。v99 50% 对 v70 50% 平均差 −26.99 bps、中位差 −73.61 bps、4 胜 7 负。确定性动作分布里 v99 为 SHORT 293、LONG 7，v70 为 SHORT 112、LONG 54；PPO 动作头在此 Validation 上明显偏空并增加交易。Validation 曾用于模型选择，仅作探索性比较，不能当封存测试结论。
-- v100/101 没有读取 sealed-forward outcome，没有 PPO 更新，也没有将这些评估轨迹并入训练集。Kaggle GPU 额度当前约已用 3.76h、剩余 26.24h。
+- v100/101 没有读取 sealed-forward outcome，没有 PPO 更新，也没有将这些评估轨迹并入训练集。Kaggle GPU 额度约已用 3.83h、剩余 26.17h。
+- 已修正 learner 的目标分离：Actor 仍以 `V(s)` 和 GAE 计算优势；Q(s,a,z) 与 V(s) 的回归目标改为各自完整 episode 的折扣 Monte Carlo return-to-go，不再把 `GAE advantage + V(s)` 同时当作两头的监督目标。目标生成要求轨迹在末步 terminated；截断轨迹仍拒绝进入 learner，避免伪造 bootstrap。未来首次采用新目标更新时重置 Adam 状态，v99 checkpoint 和原 optimizer state 不覆盖。当前仅改代码和 notebook，尚未运行新训练。
 
 ## 执行阶段与依赖
 
@@ -23,11 +24,11 @@
 2. **价值头改造与独立验证**：独立 `V(s)` GAE baseline 和动作条件 `Q(s,a,z)` 已接入 v99；旧监督模型与 checkpoint 保留。当前仍有目标偏差，不能直接延续 PPO 更新。
 3. **RL 环境与多 Agent rollout**：版本 78 账本诊断、v99 rollout 和 v100 更新后 fresh rollout 完成。v100 保留 32 条新轨迹，未筛除负回报样本。
 4. **Actor-Critic 与 PPO**：v99 训练更新完成；v100/101 evaluation-only。Validation 同窗比较未显示可靠改善，固定仓位消融还显示 v99 动作头在该窗口弱于 v70。
-5. **下一步：先修正学习信号再训练**：先核对 PPO advantage/critic target 的尺度和终止边界；对完整 episode 用实际 Monte Carlo return 对照当前 GAE target，修正 V 的回归目标或 GAE 设置，并单独检查短仓偏向与交易频率。之后才用新的 Train on-policy batch 做 GPU 对照；不得复用 v99/v100 rollout 更新，也不得用已复用的 Validation 反复挑参或读取 sealed-forward outcome。
+5. **下一步：用修正后的目标做一次受控 GPU 更新**：Actor GAE 参数保持不变，Q/V 改用完整 episode Monte Carlo 目标，optimizer 从新状态开始。只使用新采集的 Train on-policy batch，不复用 v99/v100 rollout；更新后再看 Q/V 对 realized return 的误差和动作分布。Validation 已复用，继续只作诊断参考，不据此反复挑参；sealed-forward outcome 仍封存。
 
 ## 当前暂停条件
 
-暂停继续优化器更新：v100/101 显示 v99 仍净亏，V/Q 对真实回报严重失准，且 v99 动作头在 Validation 上偏空。下一轮必须先修正 GAE/critic 目标口径，再重新采集 on-policy batch；现有评估轨迹不能作为下一次 PPO batch。
+暂停优化器更新，直到新目标代码进入原 GPU notebook。v100/101 显示 v99 仍净亏、V/Q 对真实回报严重失准，且 v99 动作头在 Validation 上偏空。已有 v99/v100 rollout 不进入下一次 PPO batch；修正后只能用新的 on-policy batch 更新。
 
 ## 历史材料
 

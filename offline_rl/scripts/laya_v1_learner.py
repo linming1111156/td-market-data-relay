@@ -48,6 +48,22 @@ def _observation_tensors(steps: list[dict], device: torch.device):
     return x, masks, portfolio, legal
 
 
+def _discounted_monte_carlo_returns(rewards: torch.Tensor,
+                                    terminated: torch.Tensor,
+                                    gamma: float) -> torch.Tensor:
+    """Compute complete-episode discounted returns without a value bootstrap."""
+    if rewards.ndim != 1 or terminated.shape != rewards.shape or rewards.numel() == 0:
+        raise ValueError("Monte Carlo returns require non-empty one-dimensional episode tensors")
+    if not bool(terminated[-1]) or bool(terminated[:-1].any()):
+        raise ValueError("Monte Carlo critic targets require one terminal at the episode end")
+    returns = torch.zeros_like(rewards)
+    carry = torch.zeros((), dtype=rewards.dtype, device=rewards.device)
+    for index in range(rewards.numel() - 1, -1, -1):
+        carry = rewards[index] + gamma * carry
+        returns[index] = carry
+    return returns
+
+
 def _advantages(trajectories: list[dict], device: torch.device,
                 config: LearnerConfig) -> tuple[list[dict], torch.Tensor, torch.Tensor]:
     prepared, advantages, returns = [], [], []
@@ -62,12 +78,13 @@ def _advantages(trajectories: list[dict], device: torch.device,
         next_values = torch.zeros_like(values)
         if len(steps) > 1:
             next_values[:-1] = values[1:]
-        adv, target = ppo.generalized_advantage_estimate(
+        adv, _gae_return_target = ppo.generalized_advantage_estimate(
             rewards, values, next_values, terminated, truncated,
             gamma=config.gamma, gae_lambda=config.gae_lambda)
+        critic_target = _discounted_monte_carlo_returns(rewards, terminated, config.gamma)
         prepared.append({"steps": steps})
         advantages.append(adv)
-        returns.append(target)
+        returns.append(critic_target)
     all_advantages = torch.cat(advantages)
     all_returns = torch.cat(returns)
     normalized = (all_advantages - all_advantages.mean()) / all_advantages.std(
@@ -184,6 +201,10 @@ def train_ppo_batch(model: ppo.LayaPPOActorCritic, batch: dict, *, seed: int,
             "max_initial_ratio_error": max_initial_ratio_error,
             "max_initial_q_error": max_initial_q_error,
             "max_initial_value_error": max_initial_value_error,
+            "actor_advantage_type": "gae_using_old_state_value_baseline",
+            "critic_target_type": "discounted_monte_carlo_return_to_go",
+            "critic_target_mean": float(returns.mean().item()),
+            "critic_target_std": float(returns.std(unbiased=False).item()),
             "config": {"learning_rate": config.learning_rate, "gamma": config.gamma,
                        "gae_lambda": config.gae_lambda, "epochs": config.epochs,
                        "minibatch_size": config.minibatch_size,
