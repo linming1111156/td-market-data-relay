@@ -158,6 +158,14 @@ def _summary(episodes: list[dict]) -> dict:
     }
 
 
+def _write_episode(stream, episode: dict) -> dict:
+    """Persist full observations immediately and retain only compact metrics in RAM."""
+    stream.write(json.dumps(episode, separators=(",", ":"), allow_nan=False) + "\n")
+    compact = {key: value for key, value in episode.items() if key != "steps"}
+    compact["transition_count"] = len(episode["steps"])
+    return compact
+
+
 def run_search(env_factory, ppo_model, supervised_model, *, output_dir: Path,
                max_windows: int = 32, elite_fraction: float = 0.10,
                random_trajectories_per_window: int = 128,
@@ -174,16 +182,10 @@ def run_search(env_factory, ppo_model, supervised_model, *, output_dir: Path,
     discovery_starts, verification_starts = starts[:split], starts[split:]
     ppo_model.eval()
     supervised_model.eval()
+    output_dir.mkdir(parents=True)
+    archive = output_dir / "all-trajectories.jsonl.gz"
     all_episodes = []
     started_at = time.monotonic()
-    for candidate_index, candidate in enumerate(SEARCH_CANDIDATES):
-        policy = ppo_model if candidate["kind"] == "ppo" else supervised_model
-        for split_name, subset in (("discovery", discovery_starts), ("verification", verification_starts)):
-            for window_index, start in enumerate(subset):
-                episode_seed = seed + candidate_index * 10_000 + window_index + (0 if split_name == "discovery" else 5000)
-                episode = _run_episode(env_factory, template, start, candidate, policy, episode_seed)
-                episode["window_split"] = split_name
-                all_episodes.append(episode)
     random_candidate = {
         "name": "uniform_random_actions_and_sizes",
         "kind": "random_uniform",
@@ -193,27 +195,48 @@ def run_search(env_factory, ppo_model, supervised_model, *, output_dir: Path,
     }
     randomized_episodes = []
     global_window_index = {start: index for index, start in enumerate(starts)}
-    for split_name, subset in (("discovery", discovery_starts), ("verification", verification_starts)):
-        for window_index, start in enumerate(subset):
-            window_episodes = []
-            for trajectory_index in range(random_trajectories_per_window):
-                episode_seed = seed + 2_000_000 + global_window_index[start] * 10_000 + trajectory_index
-                episode = _run_episode(env_factory, template, start, random_candidate,
-                                       ppo_model, episode_seed)
-                episode["window_split"] = split_name
-                randomized_episodes.append(episode)
-                window_episodes.append(episode)
-            print(json.dumps({
-                "event": "laya_v1_random_trajectory_progress",
-                "split": split_name,
-                "window_index": window_index + 1,
-                "window_count": len(subset),
-                "trajectories_in_window": len(window_episodes),
-                "random_trajectories_completed": len(randomized_episodes),
-                "random_trajectory_total": len(starts) * random_trajectories_per_window,
-                "elapsed_seconds": round(time.monotonic() - started_at, 1),
-                "device": torch.cuda.get_device_name(0),
-            }, sort_keys=True), flush=True)
+    flat_episodes = []
+    flat_candidate = {"name": "always_flat", "kind": "ppo", "temperature": 1.0,
+                      "uniform_mix": 0.0, "size": "half"}
+    with gzip.open(archive, "wt", encoding="utf-8") as stream:
+        for candidate_index, candidate in enumerate(SEARCH_CANDIDATES):
+            policy = ppo_model if candidate["kind"] == "ppo" else supervised_model
+            for split_name, subset in (("discovery", discovery_starts), ("verification", verification_starts)):
+                for window_index, start in enumerate(subset):
+                    episode_seed = seed + candidate_index * 10_000 + window_index + (0 if split_name == "discovery" else 5000)
+                    episode = _run_episode(env_factory, template, start, candidate, policy, episode_seed)
+                    episode["window_split"] = split_name
+                    all_episodes.append(_write_episode(stream, episode))
+                    del episode
+        for split_name, subset in (("discovery", discovery_starts), ("verification", verification_starts)):
+            for window_index, start in enumerate(subset):
+                window_episodes = []
+                for trajectory_index in range(random_trajectories_per_window):
+                    episode_seed = seed + 2_000_000 + global_window_index[start] * 10_000 + trajectory_index
+                    episode = _run_episode(env_factory, template, start, random_candidate,
+                                           ppo_model, episode_seed)
+                    episode["window_split"] = split_name
+                    compact = _write_episode(stream, episode)
+                    randomized_episodes.append(compact)
+                    window_episodes.append(compact)
+                    del episode
+                print(json.dumps({
+                    "event": "laya_v1_random_trajectory_progress",
+                    "split": split_name,
+                    "window_index": window_index + 1,
+                    "window_count": len(subset),
+                    "trajectories_in_window": len(window_episodes),
+                    "random_trajectories_completed": len(randomized_episodes),
+                    "random_trajectory_total": len(starts) * random_trajectories_per_window,
+                    "elapsed_seconds": round(time.monotonic() - started_at, 1),
+                    "device": torch.cuda.get_device_name(0),
+                }, sort_keys=True), flush=True)
+        for window_index, start in enumerate(starts):
+            episode = _run_episode(env_factory, template, start, flat_candidate, ppo_model,
+                                   seed + 900_000 + window_index)
+            episode["window_split"] = "verification" if start in verification_starts else "discovery"
+            flat_episodes.append(_write_episode(stream, episode))
+            del episode
     discovery = defaultdict(list)
     verification = defaultdict(list)
     for episode in all_episodes:
@@ -235,14 +258,6 @@ def run_search(env_factory, ppo_model, supervised_model, *, output_dir: Path,
             -candidate_discovery[name]["max_drawdown_fraction"],
         ), reverse=True)
     best_candidate = ranking[0]
-    flat_episodes = []
-    flat_candidate = {"name": "always_flat", "kind": "ppo", "temperature": 1.0,
-                      "uniform_mix": 0.0, "size": "half"}
-    for window_index, start in enumerate(starts):
-        episode = _run_episode(env_factory, template, start, flat_candidate, ppo_model,
-                               seed + 900_000 + window_index)
-        episode["window_split"] = "verification" if start in verification_starts else "discovery"
-        flat_episodes.append(episode)
     search_episodes = all_episodes + randomized_episodes
     elite_pool = [row for row in search_episodes if row["window_split"] == "discovery"]
     elite_pool.sort(key=lambda row: (
@@ -253,11 +268,6 @@ def run_search(env_factory, ppo_model, supervised_model, *, output_dir: Path,
     elite_count = max(1, math.ceil(len(elite_pool) * elite_fraction))
     elite_ids = [f"{row['candidate']}:{row['window_start_index']}:{row['seed']}"
                  for row in elite_pool[:elite_count]]
-    output_dir.mkdir(parents=True)
-    archive = output_dir / "all-trajectories.jsonl.gz"
-    with gzip.open(archive, "wt", encoding="utf-8") as stream:
-        for row in search_episodes + flat_episodes:
-            stream.write(json.dumps(row, separators=(",", ":"), allow_nan=False) + "\n")
     report = {
         "schema": "laya_v1_train_trajectory_search_v1",
         "split": "train_only",
@@ -267,7 +277,7 @@ def run_search(env_factory, ppo_model, supervised_model, *, output_dir: Path,
         "random_trajectories_per_window": random_trajectories_per_window,
         "randomized_trajectory_policy": random_candidate,
         "always_flat_reference_trajectory_count": len(flat_episodes),
-        "transition_count": sum(len(row["steps"]) for row in search_episodes + flat_episodes),
+        "transition_count": sum(row["transition_count"] for row in search_episodes + flat_episodes),
         "unique_market_windows": len(starts),
         "discovery_windows": len(discovery_starts),
         "verification_windows": len(verification_starts),
