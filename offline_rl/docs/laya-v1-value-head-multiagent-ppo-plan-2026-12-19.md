@@ -2,11 +2,11 @@
 
 ## 状态与边界
 
-本文件是当前 RL 改造的主设计文档。version 84/89 两轮 PPO 曾从规则动作/价值头 warm-start；version 86 结果低于空仓，version 88 诊断出动作头不选 LONG。version 90 已改为规则标签只作诊断，PPO Actor、仓位头和 Critic 独立初始化；只保留冻结的 Transformer 表征，用模拟器净权益奖励和新鲜 on-policy 轨迹完成一次 Train-only 更新。
+本文件是当前 RL 改造的主设计文档。version 84/89 两轮 PPO 曾从规则动作/价值头 warm-start；version 86 结果低于空仓，version 88 诊断出动作头不选 LONG。version 90 已改为规则标签只作诊断，PPO Actor、仓位头和 Critic 独立初始化；version 91 确认训练集 HOLD 偏差下降但转为强 LONG 偏向。两版均未产生新 OOS 收益结果。
 
 ### 当前训练门（2026-12-20 复核）
 
-**version 90 已完成独立头、奖励驱动的 Train-only PPO 更新；尚无新 OOS 结果。**
+**version 91 已核对 version 90 更新后动作分布：HOLD 偏差下降，但出现强 LONG 偏向；尚无新 OOS 结果。**
 
 1. **强平假设已接入，仍属模拟近似。** `laya_v1_env.py` 使用 V1 固定逐仓 2x、固定 5% 维持保证金压力假设与一次性 100 bps 强平附加成本；用 mark-price OHLC 判断触发，并在账本/轨迹中单独记因。5% 和 100 bps 都不是用户账户设置或交易所实际费率。多空强平与只扣一次的确定性检查已在 Kaggle GPU 通过；真实随机诊断轨迹未触发强平，需继续保留强平场景单测证据。
 2. **监督 checkpoint 已接入。** v70 权重只读放入 Kaggle 私有 dataset，version 82/83/84 loader 日志确认 epoch 6、93,834 参数及结构加载；原始权重未覆盖。
@@ -15,12 +15,13 @@
 5. **version 88 的 Train-only 诊断显示动作头有方向偏差。** 2,105 个空仓训练决策中，规则目标为 HOLD 1,098、LONG 443、SHORT 564；v70 与 v84 PPO pilot 的确定性最高分动作都没有一次选 LONG，分别选 HOLD/SHORT 为 1,924/181 与 1,876/229。两者空仓目标动作准确率约 52.8%，与 HOLD 占多数接近。共享监督权重 31 个张量无变化；PPO 版本相对初始化有 17/48 个张量变化，证明 PPO 专属部分有更新。这个结果更支持动作头未学会 LONG 信号，而不是训练目标中 LONG 样本缺失；它尚不能单独说明是架构、奖励还是信号质量导致。
 6. **version 89 更新属于旧 warm-start 路线。** 它从 v84 pilot 继续并保留 v70 规则动作头和价值头的影响。512 transitions、32 optimizer steps 证明更新流程能运行，但不能证明新方向已经学会。checkpoint 保留作历史产物，不作为新路线初始化。
 7. **数据覆盖与评估边界。** sealed-forward 有 717 条特征记录，其中 701 条的一小时目标可计算（16 条因 Funding 未知而遮罩，且未用于训练）。环境预检得到 647 个可运行 64-step 窗口，version 86 选择 11 个互不重叠 episode 做回放。5% 维持保证金与 100 bps 强平附加成本仍为模拟假设。
-8. **GPU 与测试记录。** version 86 的 20 项 Laya 测试全部通过；version 88/89/90 日志确认 Tesla T4/CUDA，无 CPU 回退。version 90 的实跑验证了独立头加载、轨迹采集、Learner 更新和 checkpoint 保存。Kaggle GPU quota 当前为 3.03h 已用、26.97h 剩余（30h 总额，刷新时间 2026-12-26 00:00 UTC）。
-9. **本地回归测试环境受限。** 本机 Python 环境缺少 NumPy、PyTorch 和 zstandard，无法复跑同一套测试；本轮结果来自 Kaggle GPU。
+8. **version 91 动作分布核对。** 在同一 2,105 个空仓 Train 状态上，v70 argmax 为 HOLD 1,924、SHORT 181、LONG 0；reward-driven PPO argmax 为 LONG 1,798、HOLD 157、SHORT 150。平均动作概率为 PPO LONG 46.24%、HOLD 26.64%、SHORT 27.12%，v70 LONG 17.56%、HOLD 57.03%、SHORT 25.41%。说明训练集上的 HOLD 偏高已缓解，但 PPO 转为强 LONG 偏向；这不是策略效果证明。
+9. **GPU 与测试记录。** version 86 的 20 项 Laya 测试全部通过；version 88–91 日志确认 Tesla T4/CUDA，无 CPU 回退。version 90/91 实跑了独立头、轨迹采集、Learner 更新和 Train-only 动作诊断。Kaggle GPU quota 当前为 3.10h 已用、26.90h 剩余（30h 总额，刷新时间 2026-12-26 00:00 UTC）。
+10. **本地回归测试环境受限。** 本机 Python 环境缺少 NumPy、PyTorch 和 zstandard，无法复跑同一套测试；本轮结果来自 Kaggle GPU。
 
-已确认通过的部分：version 79/82 的账本场景、version 83/84 的 19 项 PPO 基础测试及 version 86 的 20 项测试通过；version 90 在 Tesla T4 上以独立随机 Actor/Critic 完成 512 个 Train transitions、32 个 optimizer steps 并保存新 checkpoint。version 86 的收益低于空仓基线；version 90 仅有训练轨迹数据，没有策略评估。
+已确认通过的部分：version 79/82 的账本场景、version 83/84 的 19 项 PPO 基础测试及 version 86 的 20 项测试通过；version 90 在 Tesla T4 上以独立随机 Actor/Critic 完成 512 个 Train transitions、32 个 optimizer steps；version 91 重现同一 checkpoint hash，并完成 Train-only 动作分布对照。version 86 的收益低于空仓基线；version 90/91 都没有策略收益评估。
 
-**下一步：**保留 version 90 独立头 checkpoint 与轨迹统计；先在 Train-only 诊断 Critic 预测与后续净权益回报的对应关系，并复核更新后动作分布。version 86 sealed-forward 已看过，不能再用作 OOS；新的策略效果判断要等新的成熟前向窗口，再与 always-flat、v70 同窗一次性对照。
+**下一步：**保留 version 90 独立头 checkpoint。先在 Train-only 检查 Critic 预测与后续净权益回报的对应关系，并查清更新后强 LONG 偏向是否由探索轨迹回报/优势分布导致。version 86 sealed-forward 已看过，不能再用作 OOS；策略效果判断要等新的成熟前向窗口，再与 always-flat、v70 同窗一次性对照。
 
 保留 Kaggle notebook `minglinl99/laya-market-action-transformer-v1` 及其监督学习权重作为基线和初始化来源。不要创建新的 GPU 项目，不覆盖原有训练产物；新实验使用新目录/新 run ID 和新文件名。
 
@@ -236,6 +237,13 @@ Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rol
 - Tesla T4 collected 8 same-snapshot Train trajectories of 64 steps: 512 transitions and 500 unique market decision times. Sampled/executed actions were LONG 77, SHORT 78, HOLD 213, CLOSE 144. The 8 pre-update exploration episodes all had negative net rewards; mean was -140.88 bps. This describes the exploratory batch, not a post-update strategy score.
 - PPO completed 32 optimizer steps over 4 epochs; ratio/Q consistency errors were `7.15e-7` and `8.94e-8`, and the policy hash changed. The new checkpoint plus optimizer state are in Kaggle `/kaggle/working/laya-v1-ppo-reward-driven-20261220T051731Z/` (522,113 bytes). Only the sealed representation was loaded; `sealed_forward_read=false`, `rule_labels_used_for_ppo_loss=false`.
 - No new forward result exists. The old version 86 sealed split is not reused. GPU quota after this run: 3.03h used, 26.97h remaining.
+
+### 2026-12-20 version 91 post-update action distribution
+
+- Replayed the fixed-seed version 90 Train-only run and compared the resulting checkpoint on the same 2,105 flat Train states as v70. The checkpoint SHA matched version 90 exactly (`7b319100ee979f6d25f39a2d172c6a49604b7fefefa971b3425d4140d8e67d35`), so this diagnoses the same updated policy.
+- v70 deterministic argmax: HOLD 1,924 (91.4%), SHORT 181 (8.6%), LONG 0. Reward-driven PPO: LONG 1,798 (85.4%), HOLD 157 (7.5%), SHORT 150 (7.1%). Mean probabilities were PPO LONG 46.24%, HOLD 26.64%, SHORT 27.12%; v70 LONG 17.56%, HOLD 57.03%, SHORT 25.41%.
+- HOLD dominance is reduced on Train states, with a strong LONG skew replacing it. This is only an in-sample action-distribution change; no OOS return or post-update strategy improvement was measured.
+- GPU quota after version 91: 3.10h used, 26.90h remaining.
 
 ## 文档审查结果
 
