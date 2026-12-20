@@ -20,7 +20,8 @@
     "minglinl99/laya-v1-supervised-checkpoint-v70",
     "minglinl99/laya-v1-ppo-pilot-20261220",
     "minglinl99/laya-v1-ppo-trajectory-history",
-    "minglinl99/laya-v1-ppo-corrected-v99-checkpoint"
+    "minglinl99/laya-v1-ppo-corrected-v99-checkpoint",
+    "minglinl99/laya-v1-ppo-monte-carlo-critic-v102-checkpoint"
   ],
   "kernel_sources": [],
   "competition_sources": [],

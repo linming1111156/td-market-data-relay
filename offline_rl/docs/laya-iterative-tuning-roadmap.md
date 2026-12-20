@@ -20,6 +20,9 @@
 - v102 更新后另采 32 条 Train 轨迹作独立诊断、不更新模型，均值 −143.97 bps，32/32 条仍负。V(s) 对实际回报 MAE 71.59 bps、均值偏差 +7.29 bps；Q 对实际 Monte Carlo 回报 MAE 84.42 bps、偏差 −19.04 bps，相比 v100 的 988.76/857.99 bps 明显改善。
 - v102 在 11 个 Validation episode（704 个决策点）上，v99 学习仓位均值 −92.79 bps；v70 全仓 −124.84、v70 半仓 −78.80、always-flat 0。各交易策略仅 1/11 episode 为正。v99 在该 Validation 回放没有 LONG（SHORT 222、HOLD 354、CLOSE 128）；Train 空仓 argmax 为 HOLD 1,888、LONG 4、SHORT 213，方向泛化仍需排查。Validation 已用于模型选择，只作诊断。
 - v102 checkpoint 和两批轨迹保存在 Kaggle version 102 output `/kaggle/working/laya-v1-ppo-monte-carlo-critic-20261220T085907Z/`。本轮未读取 sealed-forward outcome。GPU 额度约已用 3.91h、剩余 26.09h。v102 日志的 interpretation 文本沿用了旧“更新前”措辞，但 stage 字段及执行顺序明确该 critic 评估来自更新后新 rollout；诊断脚本中的通用措辞已修正。
+- version 103 在原 GPU notebook 的 Tesla T4 上完成轨迹搜索；官方 CLI 状态为 `COMPLETE`。在 32 个互不重叠 Train 窗口中，24 个 discovery 窗口用于选择、8 个后续窗口只作验证；共保留 288 条 episode（256 条候选、32 条 always-flat 对照）、18,432 transitions，完整压缩轨迹归档和 `search-report.json` 留在 Kaggle notebook output。未执行 optimizer update，未读取 Validation 或 sealed-forward outcome。
+- 搜索结果不支持把“随机大量采样后挑高分轨迹”直接用于 Actor 训练：v102 的 PPO 采样变体在 24 个 discovery 窗口均值为 −113.65 至 −136.91 bps，均为负；随机四动作策略均值 −140.41 bps，均为负。主要伴随约 108–133 bps/episode 的费用与滑点。按 discovery 选中的 v70 半仓策略，24 个窗口均值 −5.61 bps（7/24 正、30 次开仓）；在 8 个后续 Train 窗口均值 +1.61 bps（2/8 正、3 次开仓），always-flat 两边均为 0。其后续均值近零且交易很少，没有显示可复现优势。
+- 按 discovery 回报选出的 20 条“精英”中，17 条来自 v70 半仓、2 条来自 v102 warm、1 条来自 v102 explore 35%；筛选是 episode 级别，精英来自相同有限市场窗口，不能算独立市场样本，也不应作为监督动作标签或 PPO on-policy batch。该轨迹搜索仅用于否定当前盲目随机/精英蒸馏方案；历史完整轨迹保留供诊断。
 
 ## 执行阶段与依赖
 
@@ -27,11 +30,11 @@
 2. **价值头改造与独立验证**：Actor GAE 与 critic Monte Carlo 目标已分开；v99 和 v102 checkpoint 均保留。
 3. **RL 环境与多 Agent rollout**：version 78 账本诊断与 v99/v100/v102 rollout 完成；v102 两批均保留完整轨迹，未筛除负回报样本。
 4. **Actor-Critic 与 PPO**：v102 完成一次受控更新，critic 校准明显改善，但策略净收益仍为负且 Validation 没有 LONG。
-5. **下一步：诊断 Actor 方向泛化**：先比较 Train 与 Validation 上的动作概率、方向收益、费用和持仓路径；再决定 Actor 目标或采样设计。Validation 仅作诊断，sealed-forward outcome 继续封存。若下一轮训练，只使用 v102 checkpoint 和全新的 on-policy batch。
+5. **下一步：暂停精英轨迹蒸馏与 PPO 更新**：v103 没有找到跨窗口稳定优于空仓的候选，不能把 top-return episode 直接变成动作标签。回到可核对的逐窗口证据，检查 v70 半仓与 v102 的动作方向、开仓时点和费用构成；之后只设计一个可证伪的 Actor 假设，并用新的 on-policy batch 做小规模对照。Validation 只作诊断，sealed-forward outcome 继续封存。
 
 ## 当前暂停条件
 
-暂停下一次 optimizer 更新：v102 的 Q/V 校准已改善，但策略仍净亏，Validation 上偏空且无 LONG。先诊断 Actor 泛化；若继续训练，从 v102 checkpoint 开始并重新采集 on-policy batch，不能复用旧轨迹。
+暂停下一次 optimizer 更新：v103 轨迹搜索未发现稳定优于空仓的候选，且精英集合高度偏向低交易 v70 半仓轨迹。先完成动作方向、开仓时点和费用构成诊断；不得把 v103 精英轨迹作为训练标签，也不得混入 on-policy batch。后续若继续训练，从 v102 checkpoint 开始并重新采集新 on-policy batch。
 
 ## 历史材料
 
