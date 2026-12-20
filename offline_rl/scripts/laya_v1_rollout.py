@@ -114,7 +114,7 @@ def collect_multi_agent_rollouts(
                                             generator=generator)
                 action = sample["action"]
                 size = sample["size"]
-                q = agent_model.critic_q(sample["hidden"], action, size, portfolio)
+                q = agent_model.critic_q(sample["hidden"], action, size)
             next_obs, reward, terminated, truncated, info = env.step(
                 int(action.item()), float(size.item()))
             if "decision_time_ms" not in info:

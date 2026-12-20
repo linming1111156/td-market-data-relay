@@ -21,7 +21,7 @@ OPEN_ACTIONS = (supervised.ACTION_INDEX["LONG"], supervised.ACTION_INDEX["SHORT"
 
 
 class LayaPPOActorCritic(nn.Module):
-    """Reuse a supervised Laya trunk; train new actor heads and an action Q critic."""
+    """Reuse only a pretrained Laya representation; learn Actor and Critic from rewards."""
 
     def __init__(self, source: supervised.ActionDecisionNet, *, freeze_backbone: bool = True):
         super().__init__()
@@ -29,24 +29,19 @@ class LayaPPOActorCritic(nn.Module):
         self.frequency_embedding = copy.deepcopy(source.frequency_embedding)
         self.encoder = copy.deepcopy(source.encoder)
         self.state_projection = copy.deepcopy(source.state_projection)
-        self.action_head = copy.deepcopy(source.decision_head)
-        # Keep the supervised action values as an explicit warm start. PPO
-        # updates this Q baseline from sampled policy returns; it is not an
-        # independent source of PPO labels.
-        self.supervised_q_head = copy.deepcopy(source.value_head)
+        hidden_size = 2 * source.state_projection[0].out_features
+        # Rule-derived action/value heads are deliberately not copied. The
+        # Actor and Critic start fresh and learn from simulator trajectories.
+        self.action_head = nn.Linear(hidden_size, ACTION_COUNT)
         self.position_head = nn.Sequential(
-            nn.Linear(2 * source.state_projection[0].out_features, 64), nn.GELU(),
+            nn.Linear(hidden_size, 64), nn.GELU(),
             nn.Linear(64, 2),
         )
         self.action_embedding = nn.Embedding(ACTION_COUNT, 16)
-        self.q_residual = nn.Sequential(
-            nn.Linear(2 * source.state_projection[0].out_features + 17, 64),
+        self.critic_head = nn.Sequential(
+            nn.Linear(hidden_size + 17, 64),
             nn.GELU(), nn.Linear(64, 1),
         )
-        # Start the new size-conditioned term at zero so the original value
-        # estimates are preserved exactly at initialization.
-        nn.init.zeros_(self.q_residual[-1].weight)
-        nn.init.zeros_(self.q_residual[-1].bias)
         self.freeze_backbone = bool(freeze_backbone)
         if self.freeze_backbone:
             for module in (self.market_projection, self.frequency_embedding,
@@ -93,14 +88,7 @@ class LayaPPOActorCritic(nn.Module):
         position_params = self.position_head(hidden)
         position_mean = position_params[:, 0]
         position_log_std = position_params[:, 1].clamp(-5.0, 2.0)
-        supervised_q = self.supervised_q_head(hidden)
-        flat = portfolio[:, 0] == 0
-        hold_index = supervised.ACTION_INDEX["HOLD"]
-        supervised_q = torch.cat((supervised_q[:, :hold_index],
-                                  torch.where(flat, torch.zeros_like(supervised_q[:, hold_index]),
-                                              supervised_q[:, hold_index]).unsqueeze(1),
-                                  supervised_q[:, hold_index + 1:]), dim=1)
-        return hidden, action_logits, position_mean, position_log_std, supervised_q
+        return hidden, action_logits, position_mean, position_log_std
 
     @staticmethod
     def _masked_categorical(logits: torch.Tensor, legal: torch.Tensor) -> Categorical:
@@ -121,7 +109,7 @@ class LayaPPOActorCritic(nn.Module):
 
     def sample(self, x: torch.Tensor, masks: torch.Tensor, portfolio: torch.Tensor,
                legal: torch.Tensor, *, generator: torch.Generator | None = None):
-        hidden, logits, mean, log_std, supervised_q = self(x, masks, portfolio)
+        hidden, logits, mean, log_std = self(x, masks, portfolio)
         distribution = self._masked_categorical(logits, legal)
         # Explicit generators keep agents independent even when collected in
         # one process. Categorical.sample() and Normal.sample() use global RNG.
@@ -140,13 +128,12 @@ class LayaPPOActorCritic(nn.Module):
                 "log_prob": log_prob,
                 "joint_entropy_sample": distribution.entropy() + torch.where(
                     open_mask, -size_log_prob, torch.zeros_like(size_log_prob)),
-                "position_mean": mean, "position_log_std": log_std,
-                "supervised_q": supervised_q}
+                "position_mean": mean, "position_log_std": log_std}
 
     def evaluate_actions(self, x: torch.Tensor, masks: torch.Tensor,
                          portfolio: torch.Tensor, legal: torch.Tensor,
                          action: torch.Tensor, size: torch.Tensor):
-        hidden, logits, mean, log_std, supervised_q = self(x, masks, portfolio)
+        hidden, logits, mean, log_std = self(x, masks, portfolio)
         distribution = self._masked_categorical(logits, legal)
         open_mask = (action == OPEN_ACTIONS[0]) | (action == OPEN_ACTIONS[1])
         action_log_prob = distribution.log_prob(action)
@@ -157,22 +144,13 @@ class LayaPPOActorCritic(nn.Module):
         return {"hidden": hidden, "log_prob": joint_log_prob,
                 "joint_entropy_sample": distribution.entropy() + torch.where(
                     open_mask, -size_log_prob, torch.zeros_like(size_log_prob)),
-                "position_mean": mean, "position_log_std": log_std,
-                "supervised_q": supervised_q}
+                "position_mean": mean, "position_log_std": log_std}
 
     def critic_q(self, hidden: torch.Tensor, action: torch.Tensor,
-                 proposed_size: torch.Tensor, portfolio: torch.Tensor) -> torch.Tensor:
-        base_values = self.supervised_q_head(hidden)
-        flat = portfolio[:, 0] == 0
-        hold_index = supervised.ACTION_INDEX["HOLD"]
-        base_values = torch.cat((base_values[:, :hold_index],
-                                 torch.where(flat, torch.zeros_like(base_values[:, hold_index]),
-                                             base_values[:, hold_index]).unsqueeze(1),
-                                 base_values[:, hold_index + 1:]), dim=1)
-        base = base_values.gather(1, action.long().unsqueeze(1)).squeeze(1)
+                 proposed_size: torch.Tensor) -> torch.Tensor:
         action_features = self.action_embedding(action.long())
         features = torch.cat((hidden, action_features, proposed_size.unsqueeze(1)), dim=1)
-        return base + self.q_residual(features).squeeze(1)
+        return self.critic_head(features).squeeze(1)
 
 
 @dataclass(frozen=True)
@@ -227,15 +205,21 @@ def ppo_loss(new_log_prob: torch.Tensor, old_log_prob: torch.Tensor,
             "clip_fraction": clip_fraction}
 
 
-def load_supervised_init(checkpoint_path, *, map_location="cpu"):
-    """Create a PPO model from a supervised checkpoint without modifying it."""
+def load_supervised_init(checkpoint_path, *, map_location="cpu", head_seed: int = 20261220):
+    """Load only a supervised representation; seed fresh PPO heads reproducibly."""
     checkpoint = torch.load(checkpoint_path, map_location=map_location, weights_only=True)
     state_dict = checkpoint.get("state_dict")
     if not isinstance(state_dict, dict):
         raise ValueError("supervised checkpoint must contain a state_dict")
     source = supervised.ActionDecisionNet()
     source.load_state_dict(state_dict, strict=True)
-    model = LayaPPOActorCritic(source, freeze_backbone=True)
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(head_seed)
+        model = LayaPPOActorCritic(source, freeze_backbone=True)
     return model, {"source_checkpoint_epoch": checkpoint.get("epoch"),
                    "source_parameter_count": checkpoint.get("parameter_count"),
-                   "backbone_frozen": model.freeze_backbone}
+                   "backbone_frozen": model.freeze_backbone,
+                   "copied_source_parts": ["market_projection", "frequency_embedding",
+                                           "encoder", "state_projection"],
+                   "fresh_head_seed": head_seed,
+                   "rule_action_and_value_heads_copied": False}

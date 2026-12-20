@@ -33,7 +33,7 @@ class LayaPPOPrimitiveTests(unittest.TestCase):
         evaluated = model.evaluate_actions(x, masks, portfolio, legal,
                                            sampled["action"], sampled["size"])
         self.assertTrue(torch.allclose(sampled["log_prob"], evaluated["log_prob"], atol=1e-5))
-        q = model.critic_q(evaluated["hidden"], sampled["action"], sampled["size"], portfolio)
+        q = model.critic_q(evaluated["hidden"], sampled["action"], sampled["size"])
         self.assertEqual(q.shape, (2,))
         loss = ppo.ppo_loss(evaluated["log_prob"], sampled["log_prob"].detach(),
                             torch.ones(2), q, q.detach(), torch.zeros(2),

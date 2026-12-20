@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Collect a read-only Train-split PPO warm-start rollout (no optimizer step)."""
+"""Collect a read-only Train-split PPO rollout (no optimizer step)."""
 from __future__ import annotations
 
 import argparse

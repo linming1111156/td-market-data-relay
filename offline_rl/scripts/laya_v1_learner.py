@@ -112,7 +112,7 @@ def train_ppo_batch(model: ppo.LayaPPOActorCritic, batch: dict, *, seed: int,
     old_q = torch.tensor([step["old_q"] for step in steps], dtype=torch.float32, device=target_device)
     with torch.no_grad():
         initial = model.evaluate_actions(x, masks, portfolio, legal, actions, sizes)
-        evaluated_old_q = model.critic_q(initial["hidden"], actions, sizes, portfolio)
+        evaluated_old_q = model.critic_q(initial["hidden"], actions, sizes)
         initial_ratio = torch.exp(initial["log_prob"] - old_log_prob)
         max_initial_ratio_error = float((initial_ratio - 1.0).abs().max().item())
         max_initial_q_error = float((evaluated_old_q - old_q).abs().max().item())
@@ -139,7 +139,7 @@ def train_ppo_batch(model: ppo.LayaPPOActorCritic, batch: dict, *, seed: int,
             index = permutation[start:start + config.minibatch_size].to(target_device)
             evaluated = model.evaluate_actions(x[index], masks[index], portfolio[index],
                                                legal[index], actions[index], sizes[index])
-            new_q = model.critic_q(evaluated["hidden"], actions[index], sizes[index], portfolio[index])
+            new_q = model.critic_q(evaluated["hidden"], actions[index], sizes[index])
             losses = ppo.ppo_loss(
                 evaluated["log_prob"], old_log_prob[index], advantages[index], new_q,
                 old_q[index], returns[index], evaluated["joint_entropy_sample"], config.loss)
