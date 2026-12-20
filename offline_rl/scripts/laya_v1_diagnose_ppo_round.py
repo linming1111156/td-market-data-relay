@@ -24,18 +24,19 @@ def _advantage_rows(trajectory):
     steps = trajectory["steps"]
     advantages = [0.0] * len(steps)
     monte_carlo_returns = [0.0] * len(steps)
+    value_field = "old_value" if all("old_value" in step for step in steps) else "old_q"
     carry = 0.0
     mc_carry = 0.0
     for index in range(len(steps) - 1, -1, -1):
         step = steps[index]
-        next_q = steps[index + 1]["old_q"] if index + 1 < len(steps) else 0.0
+        next_value = steps[index + 1][value_field] if index + 1 < len(steps) else 0.0
         terminal = bool(step["terminated"])
-        delta = float(step["reward"]) + (0.0 if terminal else next_q) - float(step["old_q"])
+        delta = float(step["reward"]) + (0.0 if terminal else next_value) - float(step[value_field])
         carry = delta + (0.0 if terminal else 0.95 * carry)
         mc_carry = float(step["reward"]) + (0.0 if terminal else mc_carry)
         advantages[index] = carry
         monte_carlo_returns[index] = mc_carry
-    return advantages, monte_carlo_returns
+    return advantages, monte_carlo_returns, value_field
 
 
 def diagnose(trajectory_path: Path, run_report_path: Path | None = None) -> dict:
@@ -55,6 +56,7 @@ def diagnose(trajectory_path: Path, run_report_path: Path | None = None) -> dict
     all_advantages = []
     all_returns = []
     all_monte_carlo_returns = []
+    all_values = []
     all_q = []
     costs = {key: 0.0 for key in (
         "entry_cost", "exit_cost", "liquidation_surcharge", "funding_cashflow")}
@@ -66,7 +68,7 @@ def diagnose(trajectory_path: Path, run_report_path: Path | None = None) -> dict
 
     for trajectory in trajectories:
         steps = trajectory["steps"]
-        adv, mc_returns = _advantage_rows(trajectory)
+        adv, mc_returns, value_field = _advantage_rows(trajectory)
         episode_net.append(sum(float(step["reward"]) for step in steps))
         episode_cost.append(sum(float(step.get("entry_cost", 0.0))
                                 + float(step.get("exit_cost", 0.0))
@@ -80,7 +82,8 @@ def diagnose(trajectory_path: Path, run_report_path: Path | None = None) -> dict
             reward_by_position[{0: "flat", 1: "long", -1: "short"}[position]].append(reward)
             all_advantages.append(advantage)
             all_q.append(float(step["old_q"]))
-            all_returns.append(advantage + float(step["old_q"]))
+            all_values.append(float(step[value_field]))
+            all_returns.append(advantage + float(step[value_field]))
             all_monte_carlo_returns.append(mc_return)
             for key in costs:
                 costs[key] += float(step.get(key, 0.0))
@@ -118,6 +121,7 @@ def diagnose(trajectory_path: Path, run_report_path: Path | None = None) -> dict
     price_pnl_estimate = net_sum + cost_sum - costs["funding_cashflow"]
     report = {
         "schema": "laya_v1_ppo_train_diagnostic_v1",
+        "critic_measurement_policy_stage": "pre_update_rollout_policy",
         "trajectory_count": len(trajectories),
         "transition_count": len(all_steps),
         "unique_market_decision_times": len(unique_times),
@@ -139,17 +143,17 @@ def diagnose(trajectory_path: Path, run_report_path: Path | None = None) -> dict
                    "raw_mean_bps": (mean(raw_by_action[name]) * 10_000
                                     if raw_by_action[name] else 0.0),
                    "normalized_mean": mean(norm_by_action[name]) if norm_by_action[name] else 0.0,
-                   "positive_fraction": (sum(x > 0 for x in norm_by_action[name])
-                                         / len(norm_by_action[name]) if norm_by_action[name] else 0.0)}
+                   "positive_fraction": (sum(x > 0 for x in raw_by_action[name])
+                                         / len(raw_by_action[name]) if raw_by_action[name] else 0.0)}
             for name in ACTION_NAMES},
         "flat_state_action_advantage": {
             name: {"count": len(flat_norm_by_action[name]),
                    "raw_mean_bps": (mean(flat_raw_by_action[name]) * 10_000
                                     if flat_raw_by_action[name] else 0.0),
                    "normalized_mean": mean(flat_norm_by_action[name]) if flat_norm_by_action[name] else 0.0,
-                   "positive_fraction": (sum(x > 0 for x in flat_norm_by_action[name])
-                                         / len(flat_norm_by_action[name])
-                                         if flat_norm_by_action[name] else 0.0)}
+                   "positive_fraction": (sum(x > 0 for x in flat_raw_by_action[name])
+                                         / len(flat_raw_by_action[name])
+                                         if flat_raw_by_action[name] else 0.0)}
             for name in ACTION_NAMES[:3]},
         "critic_q_vs_gae_return": {
             "q_mean_bps": mean(all_q) * 10_000,
@@ -158,6 +162,15 @@ def diagnose(trajectory_path: Path, run_report_path: Path | None = None) -> dict
                 mean(q - target for q, target in zip(all_q, all_returns, strict=True)) * 10_000,
             "mean_absolute_error_bps":
                 mean(abs(q - target) for q, target in zip(all_q, all_returns, strict=True)) * 10_000,
+        },
+        "state_value_baseline_source": "old_value" if all("old_value" in step for step in all_steps) else "old_q_legacy_fallback",
+        "state_value_vs_realized_return": {
+            "value_mean_bps": mean(all_values) * 10_000,
+            "realized_return_to_go_mean_bps": mean(all_monte_carlo_returns) * 10_000,
+            "mean_signed_error_value_minus_realized_bps":
+                mean(value - target for value, target in zip(all_values, all_monte_carlo_returns, strict=True)) * 10_000,
+            "mean_absolute_error_bps":
+                mean(abs(value - target) for value, target in zip(all_values, all_monte_carlo_returns, strict=True)) * 10_000,
         },
         "critic_q_vs_monte_carlo_return": {
             "q_mean_bps": mean(all_q) * 10_000,
@@ -175,6 +188,7 @@ def diagnose(trajectory_path: Path, run_report_path: Path | None = None) -> dict
                 float(step.get("terminal_close_notional", 0.0)) > 0.0 for step in all_steps),
         },
         "interpretation": (
+            "These are pre-update rollout outcomes and critic predictions; they do not evaluate the updated checkpoint. "
             "Pre-cost price PnL is negative; transaction costs and funding add their separate effects."
             if price_pnl_estimate < 0 else
             "Pre-cost price PnL is positive, but transaction costs and/or funding make net reward negative."
