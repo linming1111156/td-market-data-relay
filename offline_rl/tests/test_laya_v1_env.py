@@ -1,4 +1,6 @@
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -105,7 +107,19 @@ class LayaTrainEnvironmentTests(unittest.TestCase):
         self.assertEqual(env.preflight["eligible_windows"], 0)
         self.assertGreater(env.preflight["excluded_window_reasons"][
             "missing_expected_funding_settlement"], 0)
-        self.assertGreater(env.preflight["funding_schedule_audit"]["missing_expected_times"], 0)
+        self.assertGreater(
+            env.preflight["funding_schedule_audit"]["missing_expected_times_after_alignment"], 0)
+
+    def test_funding_settlement_millisecond_offset_aligns_to_eight_hour_boundary(self):
+        boundary = T0 + 8 * 60 * M
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "funding.json"
+            path.write_text(json.dumps([{"fundingTime": boundary + 4,
+                                         "fundingRate": 0.001,
+                                         "markPrice": 100.0}]))
+            funding = env_module.load_funding(path)
+        self.assertIn(boundary, funding)
+        self.assertEqual(funding.raw_times, [boundary + 4])
 
     def test_episode_window_cannot_extend_beyond_train_decision_boundary(self):
         features = make_features(2)

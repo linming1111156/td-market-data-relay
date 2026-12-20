@@ -36,7 +36,8 @@ SIDE_COST = (FEE_BPS_EACH_SIDE + SLIPPAGE_BPS_EACH_SIDE) / 10_000.0
 FREQUENCIES = ("1m", "15m", "1h", "4h")
 ACTION_NAMES = ("LONG", "SHORT", "HOLD", "CLOSE")
 ACTION_INDEX = {name: index for index, name in enumerate(ACTION_NAMES)}
-ENVIRONMENT_VERSION = "laya-v1-train-ledger-1"
+ENVIRONMENT_VERSION = "laya-v1-train-ledger-2-funding-ms-alignment"
+FUNDING_ALIGNMENT_TOLERANCE_MS = 1_000
 
 
 def market_tensor(feature: dict) -> tuple[torch.Tensor, torch.Tensor]:
@@ -91,17 +92,34 @@ def load_market(market_db: Path, mark_csv: Path) -> tuple[dict, dict]:
     return bars, marks
 
 
-def load_funding(path: Path) -> dict[int, tuple[float, float]]:
+class FundingEvents(dict):
+    """Funding values keyed to the simulator's 8-hour boundary grid."""
+
+    def __init__(self, events=()):
+        super().__init__(events)
+        self.raw_times: list[int] = []
+
+
+def load_funding(path: Path) -> FundingEvents:
     events = {}
+    raw_times = []
     for row in json.loads(path.read_text()):
-        timestamp = int(row["fundingTime"])
+        raw_timestamp = int(row["fundingTime"])
+        nearest_boundary = ((raw_timestamp + FUNDING_INTERVAL_MS // 2)
+                            // FUNDING_INTERVAL_MS * FUNDING_INTERVAL_MS)
+        offset = raw_timestamp - nearest_boundary
+        timestamp = (nearest_boundary if abs(offset) <= FUNDING_ALIGNMENT_TOLERANCE_MS
+                     else raw_timestamp)
         value = (float(row["fundingRate"]), float(row["markPrice"]))
         if not math.isfinite(value[0]) or not math.isfinite(value[1]) or value[1] <= 0:
-            raise ValueError(f"invalid finalized Funding row at {timestamp}")
+            raise ValueError(f"invalid finalized Funding row at {raw_timestamp}")
         if timestamp in events and events[timestamp] != value:
             raise ValueError(f"conflicting finalized Funding rows at {timestamp}")
         events[timestamp] = value
-    return events
+        raw_times.append(raw_timestamp)
+    result = FundingEvents(events)
+    result.raw_times = raw_times
+    return result
 
 
 def load_train_features(feature_dir: Path) -> list[dict]:
@@ -167,9 +185,17 @@ class LayaTrainEnv:
         train_start, train_end = self.times[0], self.times[-1]
         expected_train_funding = self._expected_funding_times(train_start, train_end)
         expected_set = set(expected_train_funding)
+        raw_funding_times = getattr(self.funding, "raw_times", list(self.funding))
+        raw_actual_train_funding = sorted(t for t in raw_funding_times
+                                          if train_start < t <= train_end)
+        raw_missing = [t for t in expected_train_funding if t not in raw_funding_times]
+        raw_unexpected = [t for t in raw_actual_train_funding if t not in expected_set]
+        aligned_raw = [t for t in raw_unexpected
+                       if abs(t - ((t + FUNDING_INTERVAL_MS // 2)
+                                   // FUNDING_INTERVAL_MS * FUNDING_INTERVAL_MS))
+                       <= FUNDING_ALIGNMENT_TOLERANCE_MS]
         actual_train_funding = sorted(t for t in self.funding if train_start < t <= train_end)
-        missing_train_funding = [t for t in expected_train_funding if t not in self.funding]
-        unexpected_train_funding = [t for t in actual_train_funding if t not in expected_set]
+        missing_after_alignment = [t for t in expected_train_funding if t not in self.funding]
         return eligible, {"train_feature_rows": len(self.features),
                           "episode_steps": self.episode_steps,
                           "candidate_windows": max(0, len(self.features) - self.episode_steps + 1),
@@ -177,14 +203,21 @@ class LayaTrainEnv:
                           "excluded_window_reasons": dict(excluded),
                           "funding_schedule_audit": {
                               "expected_8h_settlements_in_train_span": len(expected_train_funding),
-                              "observed_settlements_in_train_span": len(actual_train_funding),
-                              "observed_at_expected_times": len(expected_train_funding) - len(missing_train_funding),
-                              "missing_expected_times": len(missing_train_funding),
-                              "first_missing_expected_times_ms": missing_train_funding[:12],
-                              "observed_off_8h_schedule_times": len(unexpected_train_funding),
-                              "first_observed_off_schedule_times_ms": unexpected_train_funding[:12],
-                              "first_observed_settlement_ms": actual_train_funding[0] if actual_train_funding else None,
-                              "last_observed_settlement_ms": actual_train_funding[-1] if actual_train_funding else None,
+                              "raw_observed_settlements_in_train_span": len(raw_actual_train_funding),
+                              "raw_exact_schedule_matches": len(raw_actual_train_funding) - len(raw_unexpected),
+                              "raw_missing_expected_times": len(raw_missing),
+                              "raw_off_schedule_times": len(raw_unexpected),
+                              "off_schedule_within_alignment_tolerance": len(aligned_raw),
+                              "alignment_tolerance_ms": FUNDING_ALIGNMENT_TOLERANCE_MS,
+                              "max_abs_raw_schedule_offset_ms": max(
+                                  (abs(t - ((t + FUNDING_INTERVAL_MS // 2)
+                                           // FUNDING_INTERVAL_MS * FUNDING_INTERVAL_MS))
+                                   for t in raw_unexpected), default=0),
+                              "missing_expected_times_after_alignment": len(missing_after_alignment),
+                              "first_raw_off_schedule_times_ms": raw_unexpected[:12],
+                              "first_missing_expected_times_after_alignment_ms": missing_after_alignment[:12],
+                              "first_observed_settlement_ms": raw_actual_train_funding[0] if raw_actual_train_funding else None,
+                              "last_observed_settlement_ms": raw_actual_train_funding[-1] if raw_actual_train_funding else None,
                           },
                           "missing_prices_are_filled": False,
                           "funding_schedule_hours": 8,

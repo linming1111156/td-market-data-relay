@@ -2,7 +2,7 @@
 
 ## 状态与边界
 
-本文件是当前 RL 改造的主设计文档，覆盖先前“三头 + 联合策略层”的方案。已新增隔离的 Actor-Critic/PPO 原语和同策略快照 rollout 收集器；未改旧监督模型实现、核心数据格式或 checkpoint，尚未启动参数训练。真实 Train rollout 的接线诊断正在修复 version 75 暴露的 token 长度错误；账本费用、Funding、缺口、止损和 episode 结束逻辑仍需真实数据诊断确认后，才可进入 PPO。
+本文件是当前 RL 改造的主设计文档，覆盖先前“三头 + 联合策略层”的方案。已新增隔离的 Actor-Critic/PPO 原语和同策略快照 rollout 收集器；未改旧监督模型实现、核心数据格式或 checkpoint，尚未启动参数训练。version 76 的多 Agent 真实数据诊断已跑通，但暴露 28 个 Funding 时间戳与 8h 整点偏差 1–4ms、被精确匹配误判为缺口。环境现已加入 1 秒以内的边界归齐，version 77 需核实归齐后数据覆盖及账本结果，再决定是否进入 PPO。
 
 保留 Kaggle notebook `minglinl99/laya-market-action-transformer-v1` 及其监督学习权重作为基线和初始化来源。不要创建新的 GPU 项目，不覆盖原有训练产物；新实验使用新目录/新 run ID 和新文件名。
 
@@ -109,7 +109,7 @@ Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rol
 | --- | --- | --- | --- |
 | 1. 价值头诊断与设计 | 核对旧输出、checkpoint、标签、执行成本、数据分割；冻结新 `Q(s,a,z)`/PPO 接口 | checkpoint 可读取但保留原件；标签/成本/时间窗口解释一致；列出 unresolved 项 | 代码/文档审查已完成；远端 checkpoint 文件 hash 尚未检查，回放与 episode 规则未通过 |
 | 2. 价值头改造与独立验证 | 新模型类/权重转换，不改旧格式；先冻结 Transformer，只训练新 Actor/Critic 头；不启动市场训练 | PPO 组件检查通过；旧模型可复现；Q 初始化误差可解释；无 held-out 读入 | 本地 Actor-Critic/PPO 原语已实现并通过 3 项合成张量测试；尚未连接市场环境、远端 checkpoint 或训练 |
-| 3. RL 环境与多 Agent 采集 | 冻结唯一 Laya 环境，Agent 用同一权重快照、独立 seed 采轨迹 | 账本/风险/缺口/Funding 单步核对通过；重复市场时段正确计数；轨迹全标 policy version | Kaggle version 75 已完成数据准备与环境预检：2,105 Train 特征、54,349 USDM 分钟、54,350 mark 分钟、113 Funding 结算；2,042 个候选窗口中 656 个通过，1,385 个因缺预期 Funding 排除、1 个越界。随后在首个 rollout reset 因 15m 输入为 48 tokens 而模型要求 60 失败。已修正为零填充至模型长度并新增 Funding 时间表审计；修正待 version 76 真实运行确认。未启动参数训练。 |
+| 3. RL 环境与多 Agent 采集 | 冻结唯一 Laya 环境，Agent 用同一权重快照、独立 seed 采轨迹 | 账本/风险/缺口/Funding 单步核对通过；重复市场时段正确计数；轨迹全标 policy version | version 76 已完成 2 Agent × 64 步诊断采样，得到 128 Agent steps、114 个唯一决策时点、14 个重复时点，无 optimizer 更新。审计显示训练时段期望 66 个 Funding，原始数据也有 66 个，其中 38 个精确匹配、28 个晚 1–4ms；缺口被误判后仅 656/2,042 窗口通过。已将环境版号升级并在 1s 容差内映射到 8h 边界，保留原始时间审计；version 77 需确认归齐后缺口和窗口数量。 |
 | 4. Actor-Critic 与 PPO | GPU 集中 Learner；当前 policy rollout only；checkpoint 新路径保存 | PPO ratio/GAE/mask 单测通过；复现相同 seed 输出；KL/clip 等诊断可用 | 未开始 |
 | 5. 小规模训练与严格时间外评估 | 少量更新和新鲜封存窗一次性评估 | 多 seed/episode 报告不泄漏；与监督模型/flat 同窗对照且满足风险约束 | 未开始；等待数据、环境和 OOS 依赖 |
 
@@ -137,6 +137,14 @@ Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rol
 - 修正后的环境按相同布局将不同频率补齐到 60；同时拒绝特征与 mask 长度不一致、超长及非有限 token。新增 Train 全时间范围 Funding 结算时刻审计，便于分辨 1,385 个窗口剔除是否源于真实结算缺口。该审计结果尚未运行产出。
 - 原 notebook 内嵌的 12 个 Python 脚本与本地源逐文件一致，诊断 cell 编译成功；notebook metadata 仍是原私有 GPU kernel，输入数据集设置未变。当前本机缺少 NumPy/PyTorch，无法运行本地 Python 单测；Kaggle version 76 需用 CUDA 上的只读 rollout 诊断确认修正。GPU quota 28.08h；没有模型训练、优化器更新或 checkpoint 写入。
 - 未定义交易所维持保证金率和强平价。环境限制名义杠杆并在权益不大于零时停止并报错，不伪造强平；此项仍需在正式训练前补齐/明确。该检查仅用随机初始化快照验证输入和账本，不是模型表现基线；PPO optimizer steps 为 0，监督训练和 checkpoint 写入关闭。
+
+### 2026-12-20 version 76 真实 Train 诊断
+
+- 原 Kaggle GPU notebook version 76 状态为 `COMPLETE`。实际市场输入与 version 75 相同：2,105 Train 特征、54,349 条 USDM 分钟、54,350 条 mark 分钟和 113 个 Funding 结算。多频率 padding 修正已生效。
+- 真实 Funding 审计：Train 时段有 66 个预期 8h 结算时刻，原始数据包含 66 条；38 条时间戳完全相同，28 条比整点晚 1–4ms。严格整数时间键造成 28 个漏匹配，进而把 1,385 个包含这些时刻的窗口排除。数据中并非丢了 28 笔 Funding；这是 API 返回毫秒时间与模拟器边界比较的精度问题。
+- 环境读取 Funding 时仅将距最近 8h 边界不超过 1,000ms 的事件归到该边界，保留原始时间供审计；超过容差的行仍不会被静默挪动。环境版本更新为 `laya-v1-train-ledger-2-funding-ms-alignment`。下一次原 notebook version 77 将核实归齐后的 Funding 覆盖和可用窗口，不能从预期直接推断剩余窗口数。
+- 128 个 Agent steps、114 个唯一市场时点、两个各 64 步 episode，14 次为不同 Agent 重叠时点；策略是随机初始化诊断快照，不构成效果基线。训练 cell 保持关闭，optimizer steps=0、checkpoint_written=false；官方额度仍已用 1.92h、剩余 28.08h。
+- 执行规则日志确认手续费每边 10 bps、滑点每边 5 bps、100 bps 止损、2x 名义上限、UTC 日亏限制及不填充缺失价格。真实轨迹已完成，细分费用/止损/终止触发计数仍需读取 rollout summary 进一步核对；isolated 强平价仍未定义，故不能开始正式 PPO。
 
 ## 文档审查结果
 
