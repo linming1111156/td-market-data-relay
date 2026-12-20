@@ -2,23 +2,25 @@
 
 ## 状态与边界
 
-本文件是当前 RL 改造的主设计文档，覆盖先前“三头 + 联合策略层”的方案。已新增并验证 V1 环境账本、冻结监督初始化、on-policy rollout 和集中式 PPO Learner。version 84 完成 Train-only pilot（128 transitions、4 optimizer steps）；version 86 完成一次冻结策略的 sealed-forward 对照（optimizer steps=0），不能据此声称 PPO 已改善策略。
+本文件是当前 RL 改造的主设计文档，覆盖先前“三头 + 联合策略层”的方案。已新增并验证 V1 环境账本、冻结监督初始化、on-policy rollout 和集中式 PPO Learner。version 84 完成首轮 Train-only pilot（128 transitions、4 optimizer steps）；version 86 完成一次冻结策略的 sealed-forward 对照（optimizer steps=0）；version 88 完成 Train-only 动作偏差诊断；version 89 完成更大一轮 Train-only PPO 更新（512 transitions、32 optimizer steps）。version 89 尚未有新的封存前向评估，不能据此声称策略效果改善。
 
 ### 当前训练门（2026-12-20 复核）
 
-**version 86 封存评估已完成；暂不进入下一轮 PPO 训练。**
+**version 89 Train-only PPO 更新已完成；需新的封存前向窗再判断策略效果。**
 
 1. **强平假设已接入，仍属模拟近似。** `laya_v1_env.py` 使用 V1 固定逐仓 2x、固定 5% 维持保证金压力假设与一次性 100 bps 强平附加成本；用 mark-price OHLC 判断触发，并在账本/轨迹中单独记因。5% 和 100 bps 都不是用户账户设置或交易所实际费率。多空强平与只扣一次的确定性检查已在 Kaggle GPU 通过；真实随机诊断轨迹未触发强平，需继续保留强平场景单测证据。
 2. **监督 checkpoint 已接入。** v70 权重只读放入 Kaggle 私有 dataset，version 82/83/84 loader 日志确认 epoch 6、93,834 参数及结构加载；原始权重未覆盖。
 3. **PPO Learner 已做小规模市场更新。** version 83 合成测试通过，version 84 在 Train-only 128-step batch 上做 4 个 optimizer steps，并保存独立新 checkpoint 与 optimizer state。该 pilot 没有策略表现评估。
-4. **封存评估完成但没有胜过空仓基线。** version 86 只读加载 v70 与 version 84 PPO pilot，在 sealed-forward 上对 always-flat 做确定性回放；11 个非重叠 episode、每个 64 个决策（合计 704 个模拟决策）。PPO 平均 episode 净收益 -18.03 bps，中位数 -0.12 bps，正收益 episode 占 18.2%，最大 episode 回撤 1.08%；supervised v70 分别为 -45.34 bps、-10.13 bps、9.1%、2.35%；always-flat 为 0 bps。PPO 比 v70 少亏，但仍低于 always-flat，不能作为改善或可用策略证据。PPO 共开仓 26 次且全为 SHORT，LONG 为 0；这与全 HOLD 不同，但显示动作方向偏斜仍需查明。
-5. **数据覆盖与评估边界。** sealed-forward 有 717 条特征记录，其中 701 条的一小时目标可计算（16 条因 Funding 未知而遮罩，且未用于训练）。环境预检得到 647 个可运行 64-step 窗口，选择 11 个互不重叠 episode 做回放。回放按可用行情与 Funding 记账。该结果只有 11 个 episode，统计量有限，且 5% 维持保证金与 100 bps 强平附加成本仍为模拟假设。
-6. **代码测试通过。** version 86 Kaggle GPU notebook 运行 20 项 Laya 测试，全部通过；评估报告标记 `optimizer_steps=0`。notebook 的 CUDA preflight 必须通过才进入 GPU 模型加载及评估。Kaggle GPU quota 当前为 2.75h 已用、27.25h 剩余（30h 总额，刷新时间 2026-12-26 00:00 UTC）。
-7. **本地回归测试环境受限。** 本机 Python 环境缺少 NumPy、PyTorch 和 zstandard，无法复跑同一套测试；本轮结果来自 Kaggle version 86。
+4. **封存评估没有胜过空仓基线。** version 86 只读加载 v70 与 version 84 PPO pilot，在 sealed-forward 上对 always-flat 做确定性回放；11 个非重叠 episode、每个 64 个决策（合计 704 个模拟决策）。PPO 平均 episode 净收益 -18.03 bps，中位数 -0.12 bps，正收益 episode 占 18.2%，最大 episode 回撤 1.08%；supervised v70 分别为 -45.34 bps、-10.13 bps、9.1%、2.35%；always-flat 为 0 bps。PPO 比 v70 少亏，但仍低于 always-flat，不能作为改善或可用策略证据。PPO 共开仓 26 次且全为 SHORT，LONG 为 0。
+5. **version 88 的 Train-only 诊断显示动作头有方向偏差。** 2,105 个空仓训练决策中，规则目标为 HOLD 1,098、LONG 443、SHORT 564；v70 与 v84 PPO pilot 的确定性最高分动作都没有一次选 LONG，分别选 HOLD/SHORT 为 1,924/181 与 1,876/229。两者空仓目标动作准确率约 52.8%，与 HOLD 占多数接近。共享监督权重 31 个张量无变化；PPO 版本相对初始化有 17/48 个张量变化，证明 PPO 专属部分有更新。这个结果更支持动作头未学会 LONG 信号，而不是训练目标中 LONG 样本缺失；它尚不能单独说明是架构、奖励还是信号质量导致。
+6. **version 89 完成更大的 Train-only PPO 更新。** 从 v84 pilot checkpoint 重新采集 8 个独立 seed、每个 64 步，共 512 transitions；同一市场时段可能被不同 agent 独立观察，唯一市场决策时点为 500。集中式 Learner 在 Tesla T4 上完成 32 个 optimizer steps、4 个 epoch，PPO ratio 与 Critic 初始复核误差分别小于 1e-6 与 1e-7，策略哈希发生变化。新 checkpoint 与 optimizer state 留在 Kaggle `/kaggle/working/laya-v1-ppo-train-round-20261220T044655Z/`；没有读取 sealed-forward、没有覆盖 v70 或 v84。它尚未评估实际策略结果。
+7. **数据覆盖与评估边界。** sealed-forward 有 717 条特征记录，其中 701 条的一小时目标可计算（16 条因 Funding 未知而遮罩，且未用于训练）。环境预检得到 647 个可运行 64-step 窗口，version 86 选择 11 个互不重叠 episode 做回放。5% 维持保证金与 100 bps 强平附加成本仍为模拟假设。
+8. **GPU 与测试记录。** version 86 的 20 项 Laya 测试全部通过；version 88/89 日志确认 Tesla T4/CUDA，version 89 未执行 CPU 回退。Kaggle GPU quota 当前为 2.95h 已用、27.05h 剩余（30h 总额，刷新时间 2026-12-26 00:00 UTC）。
+9. **本地回归测试环境受限。** 本机 Python 环境缺少 NumPy、PyTorch 和 zstandard，无法复跑同一套测试；本轮结果来自 Kaggle GPU。
 
-已确认通过的部分：version 79/82 的强平、Funding、缺口和 episode 账本检查通过；version 83/84 的 19 项环境/Actor-Critic/Learner 测试通过；version 86 的 20 项测试通过；v70 与 version 84 PPO 权重只读加载成功；version 84 pilot 运行 4 个 optimizer steps 并保存独立 checkpoint；version 86 在 sealed-forward 完成一次冻结评估且未执行优化更新。当前收益结果低于空仓基线。
+已确认通过的部分：version 79/82 的强平、Funding、缺口和 episode 账本检查通过；version 83/84 的 19 项环境/Actor-Critic/Learner 测试通过；version 86 的 20 项测试通过；version 88 的 Train-only 诊断完成；v70 与 version 84 PPO 权重只读加载成功；version 84 pilot 运行 4 个 optimizer steps；version 86 完成冻结封存评估；version 89 采集 512 条新鲜 on-policy Train transitions 并完成 32 个 optimizer steps。version 86 的收益仍低于空仓基线；version 89 尚无策略表现结果。
 
-**下一步：**暂停 PPO 训练。先诊断 sealed-forward 上 PPO 只开 SHORT、未开 LONG，以及 PPO 和 v70 均低于空仓的原因；仅使用训练集做诊断，不对已封存窗口调参。结果留在 Kaggle；本地不下载完整产物。修正并冻结诊断后，再用新的、尚未触碰且成熟的前向时间窗评估，不能重复把 version 86 的 sealed-forward 当作新 OOS。
+**下一步：**冻结 version 89 checkpoint。version 86 的 sealed-forward 已看过，不能再拿来当新 OOS。等下一次日常数据更新形成新的、成熟且未触碰的前向窗口后，用同一账本与 always-flat、v70 做一次性评估；在此之前只做 Train-only 改进，不根据 version 86 反复调到它变好。
 
 保留 Kaggle notebook `minglinl99/laya-market-action-transformer-v1` 及其监督学习权重作为基线和初始化来源。不要创建新的 GPU 项目，不覆盖原有训练产物；新实验使用新目录/新 run ID 和新文件名。
 
@@ -117,7 +119,7 @@ Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rol
 3. **标签与 Critic 语义不同**：旧 `values_bps` 是一小时固定动作反事实价值；RL Critic 预测当前策略下多步回报。需要新 head/损失和旧 checkpoint 权重映射，禁止原地覆盖。
 4. **状态分布和样本量**：synthetic holding states 与真实策略 rollout 状态分布不同；多 Agent 扩大探索但不增加市场时段。需报告唯一决策时间数和轨迹数两套计数。
 5. **PPO on-policy 保证**：任何 rollout 都绑定 `policy_version`；版本不符即从 PPO batch 排除。监督轨迹、旧策略输出、反事实 replay 只能用作初始化/单独监督，不得冒充当前 on-policy 数据。
-6. **严格 OOS 尚未建立**：历史 validation 已复用，sealed-forward 尚无标签，不能用其调奖励或挑 checkpoint；正式判断前需有新的封存时间窗。
+6. **下一轮严格 OOS 尚未建立**：version 86 的 sealed-forward 已被查看，不得再用于调奖励或挑 checkpoint；version 89 需等待新的、成熟且未触碰的前向窗口。
 
 ## 阶段门
 
@@ -127,7 +129,7 @@ Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rol
 | 2. 价值头改造与独立验证 | 新模型类/权重转换，不改旧格式；先冻结 Transformer，只训练新 Actor/Critic 头；不启动市场训练 | PPO 组件检查通过；旧模型可复现；Q 初始化误差可解释；无 held-out 读入 | Actor-Critic/PPO 原语已有合成检查；version 82 从私有 Kaggle 数据集只读加载 v70 checkpoint 成功（epoch 6，93,834 参数，388,736 bytes，hash 记录于 Kaggle 日志），结构加载通过；未更新参数 |
 | 3. RL 环境与多 Agent 采集 | 冻结唯一 Laya 环境，Agent 用同一权重快照、独立 seed 采轨迹 | 账本/风险/缺口/Funding 单步核对通过；重复市场时段正确计数；轨迹全标 policy version | version 79/82 的 12 项环境测试通过；version 82 以 v70 checkpoint 完成 2 Agent × 64 Train steps，Funding 66/66、2,041/2,042 窗口可用、无价格补填；仍是只采样诊断，不代表策略表现 |
 | 4. Actor-Critic 与 PPO | GPU 集中 Learner；当前 policy rollout only；checkpoint 新路径保存 | PPO ratio/GAE/mask 单测通过；复现相同 seed 输出；KL/clip 等诊断可用 | version 83 合成验证通过；version 84 真实 Train-only pilot 4 steps 已保存独立 checkpoint |
-| 5. 小规模训练与严格时间外评估 | 少量更新和新鲜封存窗一次性评估 | 多 seed/episode 报告不泄漏；与监督模型/flat 同窗对照且满足风险约束 | pilot 已完成；冻结 checkpoint 后 sealed-forward 一次性对照待执行 |
+| 5. 小规模训练与严格时间外评估 | 少量更新和新鲜封存窗一次性评估 | 多 seed/episode 报告不泄漏；与监督模型/flat 同窗对照且满足风险约束 | version 86 对照已完成但低于空仓；version 89 已训练，待新鲜前向窗评估 |
 
 ## 2026-12-19 rollout 接线与训练前检查
 
@@ -208,6 +210,24 @@ Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rol
 - GPU 上执行两 epoch、64 mini-batch，共 4 个 PPO optimizer steps。总 loss `-0.02552`、actor loss `-0.01898`、critic loss `0.002364`、entropy `0.7719`、approx KL `0.000639`、clip fraction `0`；policy hash 变化，确认参数更新发生。以上是优化器诊断，不是收益改善结果。
 - 新 checkpoint `checkpoint.pt`（727,905 bytes）与 optimizer state 保存在 Kaggle `/kaggle/working/laya-v1-ppo-pilot-20261220T040319Z/`，由 v70 私有 checkpoint 初始化；原件未覆盖。当前未做 sealed-forward 评估、未据此调参。GPU quota 剩余 27.41h。
 - 下一步冻结该文件并用非重叠 sealed-forward 窗口与 always-flat、v70 supervised deterministic baseline 做一次性对照。该评估只报告结果，不用来回头调整此 pilot。
+
+### 2026-12-20 version 86 sealed-forward 对照
+
+- 20 项 Laya 测试通过；CUDA preflight 通过，sealed-forward 完成一次性只读推理/账本回放，`optimizer_steps=0`。实际数据为 717 个特征记录、701 个完整一小时目标（16 条未知 Funding 遮罩）；选取 11 个非重叠 64-step episode，共 704 个模拟决策步骤。
+- Always-flat 平均 episode 净收益 0 bps。v70 平均 -45.34 bps、中位数 -10.13 bps、正收益 episode 9.1%、最大 episode 回撤 2.35%；v84 PPO pilot 平均 -18.03 bps、中位数 -0.12 bps、正收益 episode 18.2%、最大 episode 回撤 1.08%。PPO 比 v70 少亏，但没有胜过空仓。PPO 在这些 episode 中 26 次开仓全为 SHORT，LONG 为 0。
+- 这是已查看过的前向窗口，之后不能继续用于 checkpoint/超参选择。它不构成新一轮的 OOS。
+
+### 2026-12-20 version 88 Train-only 动作偏差诊断
+
+- Tesla T4/CUDA；不读取 sealed-forward，不更新权重。Train split 有 2,105 个决策时点、20,132 个状态行。
+- 空仓规则目标动作：HOLD 1,098、LONG 443、SHORT 564。v70 与 v84 PPO pilot 的 deterministic legal argmax 均没有预测 LONG；两者分别预测 HOLD/SHORT 1,924/181 与 1,876/229。训练空仓目标准确率分别为 52.83% 与 52.97%，都接近 HOLD 多数类比例。
+- 31 个共享监督权重张量完全未变；48 个可比 PPO 模型张量中有 17 个相对 v70 初始化发生变化，最大绝对差 3.685。可确认 PPO 新头曾更新，但它仍没有学会在训练集最高分选择 LONG。样本计数上 LONG 并未缺失；根因尚不能仅凭这些计数判定。
+
+### 2026-12-20 version 89 Train-only PPO 更新
+
+- 从 v84 pilot checkpoint 初始化，使用 8 个新 seed，各采 64 steps；得到 512 条 fresh on-policy transitions，包含 500 个唯一市场决策时点（12 次跨 Agent 重复时点不计为新市场样本）。Learner 只读 Train split，设备 Tesla T4，无 CPU 回退。
+- 4 epoch、64 mini-batch、Adam 3e-4；完成 32 个 optimizer steps，近似 KL 0.0191，clip fraction 0.3125，策略哈希变化。初始 log-prob/Q 重算误差分别为 `9.54e-7` 与 `5.22e-8`。检查点与 optimizer state 位于 Kaggle `/kaggle/working/laya-v1-ppo-train-round-20261220T044655Z/`，未覆盖旧 checkpoint。
+- 本轮没有读取 sealed-forward outcomes，也没有新收益指标。不得把训练损失或策略参数变化表述为收益改善。GPU quota 查询为 2.95h 已用、27.05h 剩余。
 
 ## 文档审查结果
 
