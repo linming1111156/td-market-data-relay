@@ -1,0 +1,19 @@
+# Binance USDⓈ-M 账户风险参数查询
+
+运行：
+
+```bash
+python3 offline_rl/scripts/query_binance_usdm_leverage_bracket.py
+```
+
+脚本在终端隐藏输入 Binance API Key 和 Secret，仅使用只读 GET 请求。Key 需要读取 USDⓈ-M Futures 账户信息的权限，不需要下单权限。凭证、签名 URL 和账户响应不会写入文件。
+
+它会查询并打印：
+
+- BTCUSDT 账户维持保证金档位：杠杆上限、notional floor/cap、`maintMarginRatio`、`cum` 及账户系数。
+- 账户普通 maker/taker 费率。
+- BTCUSDT 当前逐仓/全仓模式、杠杆、逐仓保证金、维持保证金、标记价和实际持仓的强平价。无仓位时不会把返回的空仓价格当成有效强平价。
+
+`commissionRate` 是普通成交费率，不能直接视为强平手续费。Binance 这些查询接口不返回强平手续费率；若要把强平事件成本记到训练账本，还需另找该费率的官方/账户来源，不能用普通 taker 费率代替。
+
+档位按 `notionalFloor <= position_notional < notionalCap` 选择。`cum` 与档位上限均以 USDT 计；若模拟账户使用归一化权益，需要先明确 USDT 尺度再计算维持保证金。账户档位属于用户账户数据，不要写进公开仓库或公开数据集；保留在私有配置或运行时输入中。
