@@ -154,6 +154,12 @@ Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rol
 - 100 bps 止损触发 1 次，gap-through 0 次。两个 episode 均以空仓结束，因此真实轨迹中终端强制平仓次数为 0；episode-end 关闭持仓的代码分支由合成确定性用例验证。缺价补填次数为 0。
 - 本次 GPU quota：已用 2.09h、剩余 27.91h。以上是环境与账本验证，不代表策略收益；监督训练和参数训练仍未开始。正式训练仍需先确定 isolated maintenance margin/liquidation 规则。
 
+### 2026-12-20 监督 checkpoint 只读结构审查
+
+- Kaggle 官方 version 70 状态为 `COMPLETE`。日志包含 `action_decision_training_complete`，设备 Tesla T4，checkpoint 路径为 `/kaggle/working/laya-v1-basic-action-run/decision_head_value_ranked_all/model.pt`，参数量 93,834、best epoch 6。训练脚本以 `{"state_dict", "epoch", "parameter_count", "seed"}` 保存 checkpoint，并在同一运行中立即 `torch.load(..., weights_only=True)` 后 `load_state_dict` 成功；这是 checkpoint 写入和训练后重载的运行证据。
+- 从 version 70 Notebook 取出的 `laya_v1_train_action_decision.py` 与当前本地源码逐字一致；当前 PPO loader 用同一个 `ActionDecisionNet` 严格加载 `state_dict`，再复制 Transformer 主干、决策头和值头，另加连续仓位头和动作条件 Critic。因此模型结构和 checkpoint schema 相容。
+- version 78 的 rollout 没有挂载 version 70 checkpoint，仍使用随机初始化诊断模型；本次未校验 checkpoint 二进制的实际 SHA，也未在 `load_supervised_init` 中对远端文件做实际加载。因此 PPO 的监督初始化尚未在 Kaggle 当前输入中实证；正式训练前仍须让原 GPU notebook 能只读访问 version 70 输出并打印文件 hash、epoch、参数量及 loader 成功结果，且不得覆盖原件。
+
 ### 2026-12-20 version 77 数据覆盖确认
 
 - 原 GPU notebook version 77 为 `COMPLETE`。实际 Train 数据再次得到 2,105 个特征、54,349 条 USDM 分钟、54,350 条 mark 分钟和 113 个 Funding 结算。Funding 时间表审计记录 66/66 条原始事件；28 个原始时间偏移在 1–7ms，最大绝对偏差 7ms，按 1,000ms 边界容差归齐后缺失数为 0。
