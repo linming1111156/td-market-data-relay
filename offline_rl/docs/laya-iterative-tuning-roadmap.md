@@ -15,20 +15,23 @@
 - v100 更新后 V(s) 对实际回报到期均值 −74.42 bps 的 MAE 为 988.76 bps，平均低估 987.75 bps；Q 的 GAE 目标 MAE 为 335.62 bps，但对实际回报的 MAE 仍为 857.99 bps，平均低估 854.80 bps。GAE 目标均值 −780.45 bps 与实际回报均值差约 706 bps，说明当前 value baseline 将 GAE 目标明显拖低；Q 对 GAE 目标的拟合好转不等于 Q 学会预测真实回报。
 - v100 在 Validation 上用 11 个不重叠 episode（704 个决策点）比较 v99、v70 和 always-flat。v99 学习仓位均值 −104.25 bps、1/11 episode 为正；v70 全仓均值 −124.84 bps、1/11 为正；always-flat 为 0。v99 对 v70 全仓的配对均值差 +20.59 bps，但中位差 −19.06 bps，只有 4/11 episode 胜出，不能视为稳定改善。
 - v101 固定仓位消融在同 11 个 Validation episode 上显示：v70 50% 仓位均值 −78.80 bps；v99 固定 50% 为 −105.78 bps，固定 100% 为 −133.64 bps，学习仓位为 −104.25 bps。v99 50% 对 v70 50% 平均差 −26.99 bps、中位差 −73.61 bps、4 胜 7 负。确定性动作分布里 v99 为 SHORT 293、LONG 7，v70 为 SHORT 112、LONG 54；PPO 动作头在此 Validation 上明显偏空并增加交易。Validation 曾用于模型选择，仅作探索性比较，不能当封存测试结论。
-- v100/101 没有读取 sealed-forward outcome，没有 PPO 更新，也没有将这些评估轨迹并入训练集。Kaggle GPU 额度约已用 3.83h、剩余 26.17h。
-- 已修正 learner 的目标分离：Actor 仍以 `V(s)` 和 GAE 计算优势；Q(s,a,z) 与 V(s) 的回归目标改为各自完整 episode 的折扣 Monte Carlo return-to-go，不再把 `GAE advantage + V(s)` 同时当作两头的监督目标。目标生成要求轨迹在末步 terminated；截断轨迹仍拒绝进入 learner，避免伪造 bootstrap。未来首次采用新目标更新时重置 Adam 状态，v99 checkpoint 和原 optimizer state 不覆盖。当前仅改代码和 notebook，尚未运行新训练。
+- v100/101 没有读取 sealed-forward outcome，没有 PPO 更新，也没有将这些评估轨迹并入训练集。
+- 已修正 learner 的目标分离：Actor 仍以 `V(s)` 和 GAE 计算优势；Q(s,a,z) 与 V(s) 的回归目标改为完整 episode 的折扣 Monte Carlo return-to-go。v102 在 Tesla T4 上用此目标完成 128 个 optimizer steps；新采 32 条 Train 轨迹（2,048 步、1,343 个唯一时点），32/32 条负回报，均值 −152.79 bps。旧轨迹未混入更新，Adam 从新状态开始。
+- v102 更新后另采 32 条 Train 轨迹作独立诊断、不更新模型，均值 −143.97 bps，32/32 条仍负。V(s) 对实际回报 MAE 71.59 bps、均值偏差 +7.29 bps；Q 对实际 Monte Carlo 回报 MAE 84.42 bps、偏差 −19.04 bps，相比 v100 的 988.76/857.99 bps 明显改善。
+- v102 在 11 个 Validation episode（704 个决策点）上，v99 学习仓位均值 −92.79 bps；v70 全仓 −124.84、v70 半仓 −78.80、always-flat 0。各交易策略仅 1/11 episode 为正。v99 在该 Validation 回放没有 LONG（SHORT 222、HOLD 354、CLOSE 128）；Train 空仓 argmax 为 HOLD 1,888、LONG 4、SHORT 213，方向泛化仍需排查。Validation 已用于模型选择，只作诊断。
+- v102 checkpoint 和两批轨迹保存在 Kaggle version 102 output `/kaggle/working/laya-v1-ppo-monte-carlo-critic-20261220T085907Z/`。本轮未读取 sealed-forward outcome。GPU 额度约已用 3.91h、剩余 26.09h。v102 日志的 interpretation 文本沿用了旧“更新前”措辞，但 stage 字段及执行顺序明确该 critic 评估来自更新后新 rollout；诊断脚本中的通用措辞已修正。
 
 ## 执行阶段与依赖
 
-1. **价值头诊断与设计**：架构审查和 Q/V 分离完成；v100 证明 V(s) 仍严重低估实际回报，Q 对 GAE 的拟合不能代表真实回报校准。
-2. **价值头改造与独立验证**：独立 `V(s)` GAE baseline 和动作条件 `Q(s,a,z)` 已接入 v99；旧监督模型与 checkpoint 保留。当前仍有目标偏差，不能直接延续 PPO 更新。
-3. **RL 环境与多 Agent rollout**：版本 78 账本诊断、v99 rollout 和 v100 更新后 fresh rollout 完成。v100 保留 32 条新轨迹，未筛除负回报样本。
-4. **Actor-Critic 与 PPO**：v99 训练更新完成；v100/101 evaluation-only。Validation 同窗比较未显示可靠改善，固定仓位消融还显示 v99 动作头在该窗口弱于 v70。
-5. **下一步：用修正后的目标做一次受控 GPU 更新**：Actor GAE 参数保持不变，Q/V 改用完整 episode Monte Carlo 目标，optimizer 从新状态开始。只使用新采集的 Train on-policy batch，不复用 v99/v100 rollout；更新后再看 Q/V 对 realized return 的误差和动作分布。Validation 已复用，继续只作诊断参考，不据此反复挑参；sealed-forward outcome 仍封存。
+1. **价值头诊断与设计**：架构审查和 Q/V 分离完成；v102 证实 Monte Carlo critic 目标大幅改善校准。
+2. **价值头改造与独立验证**：Actor GAE 与 critic Monte Carlo 目标已分开；v99 和 v102 checkpoint 均保留。
+3. **RL 环境与多 Agent rollout**：version 78 账本诊断与 v99/v100/v102 rollout 完成；v102 两批均保留完整轨迹，未筛除负回报样本。
+4. **Actor-Critic 与 PPO**：v102 完成一次受控更新，critic 校准明显改善，但策略净收益仍为负且 Validation 没有 LONG。
+5. **下一步：诊断 Actor 方向泛化**：先比较 Train 与 Validation 上的动作概率、方向收益、费用和持仓路径；再决定 Actor 目标或采样设计。Validation 仅作诊断，sealed-forward outcome 继续封存。若下一轮训练，只使用 v102 checkpoint 和全新的 on-policy batch。
 
 ## 当前暂停条件
 
-暂停优化器更新，直到新目标代码进入原 GPU notebook。v100/101 显示 v99 仍净亏、V/Q 对真实回报严重失准，且 v99 动作头在 Validation 上偏空。已有 v99/v100 rollout 不进入下一次 PPO batch；修正后只能用新的 on-policy batch 更新。
+暂停下一次 optimizer 更新：v102 的 Q/V 校准已改善，但策略仍净亏，Validation 上偏空且无 LONG。先诊断 Actor 泛化；若继续训练，从 v102 checkpoint 开始并重新采集 on-policy batch，不能复用旧轨迹。
 
 ## 历史材料
 

@@ -188,7 +188,7 @@ def diagnose(trajectory_path: Path, run_report_path: Path | None = None) -> dict
                 float(step.get("terminal_close_notional", 0.0)) > 0.0 for step in all_steps),
         },
         "interpretation": (
-            "These are pre-update rollout outcomes and critic predictions; they do not evaluate the updated checkpoint. "
+            "These are outcomes from the policy snapshot that generated this fresh rollout; they do not evaluate any later update. "
             "Pre-cost price PnL is negative; transaction costs and funding add their separate effects."
             if price_pnl_estimate < 0 else
             "Pre-cost price PnL is positive, but transaction costs and/or funding make net reward negative."
