@@ -2,11 +2,11 @@
 
 ## 状态与边界
 
-本文件是当前 RL 改造的主设计文档。version 84/89 两轮 PPO 曾从规则动作/价值头 warm-start；version 86 结果低于空仓，version 88 诊断出动作头不选 LONG。version 90 已改为规则标签只作诊断，PPO Actor、仓位头和 Critic 独立初始化；version 91 核对动作分布；version 92 已把完整同策略 rollout 存为 Kaggle JSONL+manifest，并仅用这批新轨迹更新。两版均未产生新 OOS 收益结果。
+本文件是当前 RL 改造的主设计文档。version 84/89 两轮 PPO 曾从规则动作/价值头 warm-start；version 86 结果低于空仓，version 88 诊断出动作头不选 LONG。version 90 已改为规则标签只作诊断，PPO Actor、仓位头和 Critic 独立初始化；version 91 核对动作分布；version 92 把 8 条同策略 rollout 存入 Kaggle；version 95 通过私有历史数据集加载 v92 checkpoint，追加 32 条新轨迹并完成 PPO 更新。两轮都未产生新的 OOS 收益结果。
 
 ### 当前训练门（2026-12-20 复核）
 
-**version 92 已归档完整 PPO 轨迹且不筛选收益；每次更新只使用本轮 on-policy 批次。尚无新 OOS 结果。**
+**version 95 已完成：历史 8 条 + 本轮 32 条共 40 条轨迹全部保留；本轮 2,048 transitions、1,223 个唯一市场时点，只用本轮 on-policy batch 更新。尚无新 OOS 结果。**
 
 1. **强平假设已接入，仍属模拟近似。** `laya_v1_env.py` 使用 V1 固定逐仓 2x、固定 5% 维持保证金压力假设与一次性 100 bps 强平附加成本；用 mark-price OHLC 判断触发，并在账本/轨迹中单独记因。5% 和 100 bps 都不是用户账户设置或交易所实际费率。多空强平与只扣一次的确定性检查已在 Kaggle GPU 通过；真实随机诊断轨迹未触发强平，需继续保留强平场景单测证据。
 2. **监督 checkpoint 已接入。** v70 权重只读放入 Kaggle 私有 dataset，version 82/83/84 loader 日志确认 epoch 6、93,834 参数及结构加载；原始权重未覆盖。
@@ -16,12 +16,12 @@
 6. **version 89 更新属于旧 warm-start 路线。** 它从 v84 pilot 继续并保留 v70 规则动作头和价值头的影响。512 transitions、32 optimizer steps 证明更新流程能运行，但不能证明新方向已经学会。checkpoint 保留作历史产物，不作为新路线初始化。
 7. **数据覆盖与评估边界。** sealed-forward 有 717 条特征记录，其中 701 条的一小时目标可计算（16 条因 Funding 未知而遮罩，且未用于训练）。环境预检得到 647 个可运行 64-step 窗口，version 86 选择 11 个互不重叠 episode 做回放。5% 维持保证金与 100 bps 强平附加成本仍为模拟假设。
 8. **version 91 动作分布核对。** 在同一 2,105 个空仓 Train 状态上，v70 argmax 为 HOLD 1,924、SHORT 181、LONG 0；reward-driven PPO argmax 为 LONG 1,798、HOLD 157、SHORT 150。平均动作概率为 PPO LONG 46.24%、HOLD 26.64%、SHORT 27.12%，v70 LONG 17.56%、HOLD 57.03%、SHORT 25.41%。说明训练集上的 HOLD 偏高已缓解，但 PPO 转为强 LONG 偏向；这不是策略效果证明。
-9. **GPU 与测试记录。** version 86 的 20 项 Laya 测试全部通过；version 88–91 日志确认 Tesla T4/CUDA，无 CPU 回退。version 90/91 实跑了独立头、轨迹采集、Learner 更新和 Train-only 动作诊断。Kaggle GPU quota 当前为 3.10h 已用、26.90h 剩余（30h 总额，刷新时间 2026-12-26 00:00 UTC）。
+9. **GPU 与测试记录。** version 86 的 20 项 Laya 测试全部通过；version 88–91 日志确认 Tesla T4/CUDA，无 CPU 回退。version 90/91 实跑了独立头、轨迹采集、Learner 更新和 Train-only 动作诊断。Kaggle GPU quota version 95 前为 3.10h 已用、26.90h 剩余（30h 总额，刷新时间 2026-12-26 00:00 UTC）。
 10. **本地回归测试环境受限。** 本机 Python 环境缺少 NumPy、PyTorch 和 zstandard，无法复跑同一套测试；本轮结果来自 Kaggle GPU。
 
-已确认通过的部分：version 79/82 的账本场景、version 83/84 的 19 项 PPO 基础测试及 version 86 的 20 项测试通过；version 90 完成独立头训练，version 91 核对动作分布，version 92 保存完整轨迹并对该新批次完成 32 个 optimizer steps。version 86 的收益低于空仓基线；version 90–92 没有新策略收益评估。
+已确认通过的部分：version 79/82 的账本场景、version 83/84 的 19 项 PPO 基础测试及 version 86 的 20 项测试通过；version 90 完成独立头训练，version 91 核对动作分布，version 92 保存完整轨迹并对该新批次完成 32 个 optimizer steps。version 86 的收益低于空仓基线；version 90–95 没有新策略收益评估。
 
-**下一步：**保留 version 92 的整批轨迹归档与 checkpoint。继续只用新版本策略采集新 on-policy batch，旧批次留档分析、不混入当前 PPO 更新。先做 Train-only 的 Q/回报校准与强 LONG 偏向诊断；version 86 sealed-forward 已看过，不再用于 OOS。新的策略效果判断等新的成熟前向窗口，与 always-flat、v70 同窗一次性对照。
+**下一步：**保留 version 92 与 95 的每轮 checkpoint/轨迹档案；不要把历史轨迹混入 PPO batch。version 95 的训练集 argmax 仍严重偏 LONG（1,833/2,105），先做 Train-only 的 Q/回报校准和动作偏向诊断，再决定下一轮的明确实验假设；下一轮 32 个 Agent 的 seed 从 20261322 开始。version 86 sealed-forward 已看过，不能复用作 OOS；策略效果只能等新的成熟前向窗口与 always-flat、v70 同窗一次性对照。
 
 保留 Kaggle notebook `minglinl99/laya-market-action-transformer-v1` 及其监督学习权重作为基线和初始化来源。不要创建新的 GPU 项目，不覆盖原有训练产物；新实验使用新目录/新 run ID 和新文件名。
 
@@ -258,3 +258,12 @@ Critic 使用采样到的 `(a_t,z_t)` 预测 `Q(s_t,a_t,z_t)`；可用同一 rol
 - `laya-kaggle-shell-workflow.md` 仍描述旧 RLCD/soft-ce 递归微调和 feedback 流程，不能用于新 PPO；仅保留为旧流程操作记录。
 - V1 训练、回放、标签、数据覆盖和 head 冲突报告均为历史证据；其中旧“下一步”文字不再是当前待办。源数据 backfill/coverage 报告只记录当时检查结果，仍须按实际 Kaggle input version 解释。
 - `offline_rl/README.md` 与 `src/td_market_data_rl` 描述另一套三动作 REINFORCE 工具，不是本 Laya PPO 的实现。没有发现任何本地模型 checkpoint 文件；Kaggle checkpoint 留在远端，本阶段未下载或改写。
+
+
+### 2026-12-20 version 95 continued multi-agent PPO
+
+- 修复了 checkpoint/轨迹输入路径：Kaggle 不会将 notebook 上一版自己的输出挂载为输入；version 95 从私有数据集 `minglinl99/laya-v1-ppo-trajectory-history` 读取 version 92 checkpoint（SHA-256 `38144cc66471d6f97ba451f14e4ba6c094f8aaca7263c55ddb627df3db0e18a6`）与历史轨迹。Kaggle CLI 显示 version 95 `COMPLETE`；设备 Tesla T4，Learner 为 CUDA。
+- 32 个 Agent 使用同一策略快照，各跑 64 步：2,048 transitions、1,223 个唯一市场决策时点，825 次跨 Agent 重复观测不能视为新增市场样本。八条旧轨迹只作历史归档，不进入本轮 PPO batch。
+- 4 epochs、64 minibatch，完成 128 个 optimizer steps。旧 log-prob/Q 重算最大误差分别为 `9.54e-7` 与 `1.34e-7`；策略哈希发生变化。所有 32 条本轮探索 episode 的回报都为负。动作采样为 LONG 424、SHORT 243、HOLD 806、CLOSE 575；这是更新前 rollout 分布，不是更新后策略收益。
+- 更新后在相同 2,105 个 Train 空仓状态上的 argmax 为 LONG 1,833、HOLD 269、SHORT 3，均值概率 LONG 45.53%、SHORT 29.84%、HOLD 24.64%。强 LONG 偏向仍在；本轮未读 sealed-forward，也未测 OOS 收益，不能判为策略改善。
+- Kaggle `/kaggle/working/laya-v1-reward-driven-20261220T061432Z/` 保存了 checkpoint、run report、rollout manifest 和完整轨迹。跨轮历史为 40 个 episode；私有数据集 version 2 已追加 version 95 每轮档案（完整含 32 条轨迹与 checkpoint）。GPU quota 完成后为 3.39h 已用、26.61h 剩余。
