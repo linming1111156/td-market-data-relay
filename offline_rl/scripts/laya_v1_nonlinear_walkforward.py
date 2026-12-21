@@ -189,6 +189,76 @@ def continuous_strategy_metrics(actual_bps: np.ndarray, positions: np.ndarray, c
             "round_trips": int(round(turnover / 2.0)), "turnover_position_units": turnover,
             "cost_bps_per_round_trip": cost_bps}
 
+def portfolio_metrics(log_returns: np.ndarray, positions: np.ndarray, round_trip_cost_bps: float) -> tuple[dict, np.ndarray]:
+    """Long-only NAV metrics; round-trip bps split equally across entry/exit notionals."""
+    log_returns = np.asarray(log_returns, dtype=np.float64)
+    positions = np.asarray(positions, dtype=np.float64)
+    previous = np.r_[0.0, positions[:-1]]
+    turnover_steps = np.abs(positions - previous)
+    if len(turnover_steps):
+        turnover_steps[-1] += abs(positions[-1])  # liquidate at the fold boundary
+    gross_simple = np.expm1(log_returns)
+    fees = turnover_steps * (round_trip_cost_bps / 2.0) / 10_000.0
+    step_returns = positions * gross_simple - fees
+    equity = np.cumprod(1.0 + step_returns)
+    peaks = np.maximum.accumulate(np.r_[1.0, equity])[1:]
+    drawdown = equity / peaks - 1.0
+    std = float(step_returns.std(ddof=1)) if len(step_returns) > 1 else 0.0
+    sharpe = float(step_returns.mean() / std * math.sqrt(365 * 24 * 4)) if std > 1e-12 else None
+    years = len(step_returns) / (365 * 24 * 4)
+    metrics = {
+        "periods_15m": int(len(step_returns)),
+        "gross_total_return_pct": float((np.prod(1.0 + positions * gross_simple) - 1.0) * 100.0),
+        "net_total_return_pct": float((equity[-1] - 1.0) * 100.0) if len(equity) else 0.0,
+        "annualized_sharpe": sharpe,
+        "max_drawdown_pct": float(drawdown.min() * 100.0) if len(drawdown) else 0.0,
+        "annualized_turnover_position_units": float(turnover_steps.sum() / years) if years > 0 else 0.0,
+        "mean_position": float(positions.mean()) if len(positions) else 0.0,
+        "total_cost_bps_of_initial_equity": float(fees.sum() * 10_000.0),
+        "round_trip_cost_bps": float(round_trip_cost_bps),
+        "one_way_cost_bps_per_position_unit": float(round_trip_cost_bps / 2.0),
+    }
+    return metrics, step_returns
+
+
+def nearest_level(value: float) -> int:
+    levels = np.asarray([0.0, 0.25, 0.50, 0.75, 1.0])
+    return int(np.argmin(np.abs(levels - np.clip(value, 0.0, 1.0))))
+
+
+def make_limited_positions(raw_targets: np.ndarray, deadzone: bool) -> np.ndarray:
+    """Quantize to five levels and move at most one level per 15m decision."""
+    positions = np.zeros(len(raw_targets), dtype=np.float64)
+    current_level = 0
+    levels = np.asarray([0.0, 0.25, 0.50, 0.75, 1.0])
+    for i, raw in enumerate(raw_targets):
+        clipped = float(np.clip(raw, 0.0, 1.0))
+        current = levels[current_level]
+        if deadzone and abs(clipped - current) < 0.1:
+            positions[i] = current
+            continue
+        target_level = nearest_level(clipped)
+        if target_level > current_level:
+            current_level += 1
+        elif target_level < current_level:
+            current_level -= 1
+        positions[i] = levels[current_level]
+    return positions
+
+
+def past_24h_rv_as_4h(close_by_ms: dict[int, float], timestamp: int) -> float | None:
+    """Scale trailing 24h realized vol to a four-hour-equivalent RMS for matching units."""
+    squared = []
+    for offset in range(1440):
+        current = close_by_ms.get(timestamp - offset * MINUTE_MS)
+        previous = close_by_ms.get(timestamp - (offset + 1) * MINUTE_MS)
+        if current is None or previous is None:
+            return None
+        value = math.log(current / previous)
+        squared.append(value * value)
+    return math.sqrt(sum(squared)) * 10_000.0 / math.sqrt(6.0)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--usdm", type=Path, required=True)
@@ -315,6 +385,12 @@ def main() -> int:
                 elif kind == "realized_volatility":
                     metrics_out = {"count": len(actual), "ic": ic(actual, predicted),
                                    "rmse_bps": float(np.sqrt(np.mean((actual - predicted) ** 2)))}
+                    if horizon == "4h":
+                        horizon_model_predictions["rv_4h"] = predicted
+                        train_predicted = fit_mlp(
+                            x_ext[train_mask], model_target, x_ext[train_mask], binary=False,
+                            seed=20261220 + fold_index * 100 + minutes + len(kind), device=device)
+                        horizon_model_predictions["rv_4h_train"] = train_predicted
                 else:
                     labels = actual.astype(bool)
                     order = np.argsort(predicted)
@@ -412,8 +488,152 @@ def main() -> int:
                                                  "predicted_sign": cost_runs,
                                                  "confidence_top_decile": confidence_report,
                                                  "baselines": baseline}
+        # Long-only volatility-target sizing on each 15m decision. The model forecast
+        # and target are both four-hour realized volatility in bps; the simple baseline
+        # annualizes trailing 24h RMS down to the same four-hour horizon.
+        local_times = times[test_mask]
+        test_indices = np.where(test_mask)[0]
+        keep = []
+        next_close = []
+        next_log_returns = []
+        prior_24h_vol = []
+        for local_i, timestamp in enumerate(local_times):
+            end_time = int(timestamp) + 15 * MINUTE_MS
+            if close_by_ms.get(end_time) is None:
+                continue
+            if not all((int(timestamp) + minute * MINUTE_MS) in minute_opens for minute in range(15)):
+                continue
+            rv_past = past_24h_rv_as_4h(close_by_ms, int(timestamp))
+            if rv_past is None or not math.isfinite(rv_past):
+                continue
+            keep.append(local_i)
+            next_close.append(end_time)
+            next_log_returns.append(math.log(close_by_ms[end_time] / close_by_ms[int(timestamp)]))
+            prior_24h_vol.append(rv_past)
+        keep = np.asarray(keep, dtype=np.int64)
+        test_model_rv = horizon_model_predictions["rv_4h"][keep]
+        test_actual_rv = target["rv_4h"][test_mask][keep]
+        test_times_kept = local_times[keep]
+        test_log_returns = np.asarray(next_log_returns, dtype=np.float64)
+        train_model_rv = horizon_model_predictions["rv_4h_train"]
+        train_rv_target = target["rv_4h"][train_mask]
+        target_vol_median = float(np.median(train_rv_target))
+        train_prediction_cuts = np.quantile(train_model_rv, [0.2, 0.4, 0.6, 0.8])
+        model_vol_bins = np.searchsorted(train_prediction_cuts, test_model_rv, side="right")
+        model_volatility_bins = []
+        for bin_id in range(5):
+            mask = model_vol_bins == bin_id
+            model_volatility_bins.append({
+                "bin": bin_id + 1,
+                "train_prediction_lower_bound_bps": None if bin_id == 0 else float(train_prediction_cuts[bin_id - 1]),
+                "train_prediction_upper_bound_bps": None if bin_id == 4 else float(train_prediction_cuts[bin_id]),
+                "count": int(mask.sum()),
+                "mean_predicted_rv_4h_bps": float(test_model_rv[mask].mean()) if mask.any() else None,
+                "mean_actual_rv_4h_bps": float(test_actual_rv[mask].mean()) if mask.any() else None,
+            })
+        valid_bin_means = [row["mean_actual_rv_4h_bps"] for row in model_volatility_bins]
+        nonempty_means = [value for value in valid_bin_means if value is not None]
+        high_low_ratio = (nonempty_means[-1] / nonempty_means[0]
+                          if len(nonempty_means) >= 2 and nonempty_means[0] > 0 else None)
+        strategy_positions = {
+            "S0_buy_and_hold": np.ones(len(keep), dtype=np.float64),
+            "S1_flat": np.zeros(len(keep), dtype=np.float64),
+            "S2_fixed_half": np.full(len(keep), 0.5, dtype=np.float64),
+        }
+        prior_vol = np.asarray(prior_24h_vol, dtype=np.float64)
+        predicted_vol = np.maximum(test_model_rv, 1e-6)
+        for strategy, denominator in (("S3_past24h", prior_vol), ("S4_model4h", predicted_vol)):
+            for multiplier in (0.75, 1.0, 1.25):
+                raw = np.clip(target_vol_median * multiplier / np.maximum(denominator, 1e-6), 0.0, 1.0)
+                suffix = f"x{multiplier:.2f}"
+                strategy_positions[f"{strategy}_{suffix}"] = make_limited_positions(raw, deadzone=False)
+                strategy_positions[f"{strategy}_{suffix}_deadzone"] = make_limited_positions(raw, deadzone=True)
+        fold_volatility = {
+            "decision_period_minutes": 15,
+            "four_hour_target_vol_median_train_bps": target_vol_median,
+            "target_multipliers": [0.75, 1.0, 1.25],
+            "baseline_trailing_24h_rv_scaled_to_4h": True,
+            "positions": {},
+            "model_prediction_bins": model_volatility_bins,
+            "model_prediction_high_low_actual_rv_ratio": high_low_ratio,
+        }
+        fold_row["volatility_target_portfolio"] = fold_volatility
+        fold_returns_for_aggregate = {}
+        for strategy_name, positions in strategy_positions.items():
+            fold_volatility["positions"][strategy_name] = {}
+            fold_returns_for_aggregate[strategy_name] = {}
+            for cost in (14.0, 7.0):
+                score, step_returns = portfolio_metrics(test_log_returns, positions, cost)
+                fold_volatility["positions"][strategy_name][str(int(cost))] = score
+                fold_returns_for_aggregate[strategy_name][str(int(cost))] = {
+                    "step_returns": step_returns.tolist(), "positions": positions.tolist()}
+        fold_row["volatility_target_portfolio"]["kept_15m_decisions"] = int(len(keep))
+        fold_row["volatility_target_portfolio"]["masked_15m_decisions"] = int(len(test_mask) - len(keep))
+        fold_row["volatility_target_portfolio"]["_aggregate_series"] = fold_returns_for_aggregate
         folds.append(fold_row)
     # Aggregate non-overlapping 4h strategy returns across monthly folds.
+    volatility_aggregate = {}
+    strategy_keys = list(folds[0]["volatility_target_portfolio"]["_aggregate_series"]) if folds else []
+    for strategy_name in strategy_keys:
+        volatility_aggregate[strategy_name] = {}
+        for cost in ("14", "7"):
+            returns = np.concatenate([np.asarray(f["volatility_target_portfolio"]["_aggregate_series"][strategy_name][cost]["step_returns"]) for f in folds])
+            positions = np.concatenate([np.asarray(f["volatility_target_portfolio"]["_aggregate_series"][strategy_name][cost]["positions"]) for f in folds])
+            # Step returns already include each fold's entry/exit cost; aggregate NAV
+            # metrics directly without adding a second boundary charge.
+            equity = np.cumprod(1.0 + returns)
+            peaks = np.maximum.accumulate(np.r_[1.0, equity])[1:]
+            dd = equity / peaks - 1.0
+            std = float(returns.std(ddof=1)) if len(returns) > 1 else 0.0
+            sharpe = float(returns.mean() / std * math.sqrt(365 * 24 * 4)) if std > 1e-12 else None
+            n_years = len(returns) / (365 * 24 * 4)
+            total_turnover = sum(f["volatility_target_portfolio"]["positions"][strategy_name][cost]["annualized_turnover_position_units"] * (f["volatility_target_portfolio"]["positions"][strategy_name][cost]["periods_15m"] / (365 * 24 * 4)) for f in folds)
+            volatility_aggregate[strategy_name][cost] = {
+                "periods_15m": int(len(returns)),
+                "net_total_return_pct": float((equity[-1] - 1.0) * 100.0) if len(equity) else 0.0,
+                "annualized_sharpe": sharpe,
+                "max_drawdown_pct": float(dd.min() * 100.0) if len(dd) else 0.0,
+                "annualized_turnover_position_units": float(total_turnover / n_years) if n_years > 0 else 0.0,
+                "mean_position": float(positions.mean()) if len(positions) else 0.0,
+                "folds_sharpe_higher_than_S0": sum(f["volatility_target_portfolio"]["positions"][strategy_name][cost]["annualized_sharpe"] is not None and f["volatility_target_portfolio"]["positions"][strategy_name][cost]["annualized_sharpe"] > f["volatility_target_portfolio"]["positions"]["S0_buy_and_hold"][cost]["annualized_sharpe"] for f in folds),
+                "folds_max_drawdown_at_least_30pct_lower_than_S0": sum(abs(f["volatility_target_portfolio"]["positions"][strategy_name][cost]["max_drawdown_pct"]) <= 0.70 * abs(f["volatility_target_portfolio"]["positions"]["S0_buy_and_hold"][cost]["max_drawdown_pct"]) for f in folds),
+            }
+    acceptance_by_cost = {}
+    for cost in ("14", "7"):
+        base_summary = volatility_aggregate["S0_buy_and_hold"][cost]
+        strategies = {}
+        for strategy_name in ("S3_past24h_x1.00", "S4_model4h_x1.00"):
+            aggregate = volatility_aggregate[strategy_name][cost]
+            sharpe_wins = 0
+            drawdown_wins = 0
+            both_wins = 0
+            for f in folds:
+                candidate = f["volatility_target_portfolio"]["positions"][strategy_name][cost]
+                base = f["volatility_target_portfolio"]["positions"]["S0_buy_and_hold"][cost]
+                sw = candidate["annualized_sharpe"] is not None and base["annualized_sharpe"] is not None and candidate["annualized_sharpe"] > base["annualized_sharpe"]
+                dw = abs(candidate["max_drawdown_pct"]) <= 0.70 * abs(base["max_drawdown_pct"])
+                sharpe_wins += int(sw)
+                drawdown_wins += int(dw)
+                both_wins += int(sw and dw)
+            passed = (aggregate["annualized_sharpe"] is not None and base_summary["annualized_sharpe"] is not None
+                      and aggregate["annualized_sharpe"] > base_summary["annualized_sharpe"]
+                      and abs(aggregate["max_drawdown_pct"]) <= 0.70 * abs(base_summary["max_drawdown_pct"])
+                      and both_wins >= 6)
+            strategies[strategy_name] = {"aggregate_sharpe_higher_than_S0": aggregate["annualized_sharpe"] is not None and base_summary["annualized_sharpe"] is not None and aggregate["annualized_sharpe"] > base_summary["annualized_sharpe"],
+                                         "aggregate_max_drawdown_reduced_at_least_30pct_vs_S0": abs(aggregate["max_drawdown_pct"]) <= 0.70 * abs(base_summary["max_drawdown_pct"]),
+                                         "folds_sharpe_higher_than_S0": sharpe_wins,
+                                         "folds_drawdown_reduced_at_least_30pct_vs_S0": drawdown_wins,
+                                         "folds_both_conditions": both_wins,
+                                         "passed": passed}
+        acceptance_by_cost[cost] = strategies
+    s4_beats_s3 = {cost: sum(
+        f["volatility_target_portfolio"]["positions"]["S4_model4h_x1.00"][cost]["annualized_sharpe"] is not None
+        and f["volatility_target_portfolio"]["positions"]["S3_past24h_x1.00"][cost]["annualized_sharpe"] is not None
+        and f["volatility_target_portfolio"]["positions"]["S4_model4h_x1.00"][cost]["annualized_sharpe"] > f["volatility_target_portfolio"]["positions"]["S3_past24h_x1.00"][cost]["annualized_sharpe"]
+        for f in folds) for cost in ("14", "7")}
+    s4_keep = all(value >= 6 for value in s4_beats_s3.values())
+    for f in folds:
+        f["volatility_target_portfolio"].pop("_aggregate_series", None)
     result = {"schema": "laya_v1_nonlinear_walkforward_v1", "device": torch.cuda.get_device_name(0) if device.type == "cuda" else "cpu",
               "source": "Binance Vision BTCUSDT UM 1m; optional daily metrics; Funding from same UM monthly archive",
               "model": "small MLP 64-32-1, AdamW, 24 epochs, monthly expanding walk-forward",
@@ -425,6 +645,13 @@ def main() -> int:
                           "realized_volatility": "sqrt(sum of future 1m squared log returns), bps",
                           "large_move": "abs(horizon return) > 30 bps"},
               "walk_forward_folds": folds, "single_feature_ic_by_fold": per_fold_single_ic,
+              "volatility_target_portfolio_aggregate": volatility_aggregate,
+              "volatility_target_acceptance": {
+                  "fixed_multiplier": "x1.00",
+                  "by_round_trip_cost_bps": acceptance_by_cost,
+                  "S4_folds_sharpe_higher_than_S3": s4_beats_s3,
+                  "keep_model_S4": s4_keep,
+                  "S4_vs_S3_verdict": "retain model forecast" if s4_keep else "simple baseline sufficient"},
               "external_metrics_manifest": str(args.metrics) if args.metrics else None,
               "cost_note": "Reports requested 30, 7 bps plus 14 bps mathematically implied by 5+2 bps on each of entry and exit sides.",
               "funding_and_metrics_are_asof": True, "ppo_updated": False,
