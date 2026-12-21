@@ -324,6 +324,25 @@ def main() -> int:
                                    "top_decile_predicted_probability": float(predicted[bins[-1]].mean()),
                                    "top_decile_actual_positive_rate": float(labels[bins[-1]].mean())}
                 fold_row["models"].setdefault(kind, {})[horizon] = metrics_out
+        confidence_by_horizon = {}
+        for horizon in HORIZONS:
+            actual = target[f"return_{horizon}"][test_mask]
+            predicted = horizon_model_predictions[horizon]
+            confidence = np.abs(predicted)
+            cutoff = np.quantile(confidence, 0.90) if len(confidence) else math.inf
+            top = confidence >= cutoff
+            signed_actual = np.sign(predicted[top]) * actual[top]
+            confidence_by_horizon[horizon] = {
+                "top_decile_count": int(top.sum()),
+                "confidence_cutoff_abs_pred_bps": float(cutoff),
+                "mean_abs_predicted_return_bps": float(confidence[top].mean()) if top.any() else None,
+                "mean_signed_actual_return_bps": float(signed_actual.mean()) if top.any() else None,
+                "top_decile_sign_accuracy": float(((actual[top] > 0) == (predicted[top] > 0)).mean()) if top.any() else None,
+                "mean_net_after_cost_bps": {
+                    str(int(cost)): float((signed_actual - cost).mean()) if top.any() else None
+                    for cost in (30.0, 14.0, 7.0)},
+            }
+        fold_row["return_confidence_top_decile"] = confidence_by_horizon
         # Per-feature raw IC with 1h realized return, separately by month.
         actual_1h = target["return_1h"][test_mask]
         indices = np.where(test_mask)[0]
@@ -417,6 +436,9 @@ def main() -> int:
                       "return_accuracy": {h: row["models"]["return"][h]["accuracy"] for h in HORIZONS},
                       "volatility_ic": {h: row["models"]["realized_volatility"][h]["ic"] for h in HORIZONS},
                       "large_move_top_decile": {h: row["models"]["abs_return_gt_30bps"][h]["top_decile_actual_positive_rate"] for h in HORIZONS},
+                      "return_confidence_top_decile_net_14bps": {
+                          h: row["return_confidence_top_decile"][h]["mean_net_after_cost_bps"]["14"]
+                          for h in HORIZONS},
                       "four_hour_top_decile_mean_net_14bps": row["four_hour_cost_backtest"]["confidence_top_decile"]["mean_net_after_cost_14_bps"]}
                      for row in folds]
     print(json.dumps({"event": "laya_nonlinear_walkforward_complete", "output": str(args.output),
