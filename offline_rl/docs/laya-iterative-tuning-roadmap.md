@@ -2,7 +2,7 @@
 
 本文只描述当前主线。旧递归微调、RLCD/soft-ce、CPU 准备项目和历史 quota 命令已归档，不能作为当前 PPO 任务指令。详细代码审查、数据流、模型、奖励和风险见 [价值头与多 Agent PPO 设计审查](laya-v1-value-head-multiagent-ppo-plan-2026-12-19.md)。
 
-## 当前状态（2026-12-20）
+## 当前状态（2026-12-21）
 
 - 已完成代码/文档审查与架构设计；新增冻结主干 Actor-Critic/PPO 原语、Train-only Laya 环境、同策略快照多 Agent rollout 收集器及版本/时间计数校验，14 项合成账本/接口检查通过。旧监督模型实现、核心数据格式与 checkpoint 未改。version 78 的账本诊断和 version 99 的 GPU PPO 小批次已在原 GPU notebook 完成。
 - 当前执行不使用预测 bps 门槛、负价值 veto、价值头 argmax 或人工按价值头调阈值。杠杆/保证金、单笔风险、日亏损及回撤硬约束继续执行；价值数值只可作诊断，最终上线前再单独审查过滤规则。
@@ -34,6 +34,8 @@
 - 2026-12-20 在原 Kaggle notebook v110 获取 Binance Vision 官方 USD-M 月包，覆盖 2025-11-01 至 2026-12-01（13 个月、568,800 分钟）；USDM 与 mark 1m 均无分钟缺口，39 个 klines/mark/Funding 月归档 SHA-256 校验通过。保留 1,184 个带前一完成 mark 分钟的 Funding 结算；区间起始边界有 1 条 Funding 没有下载范围内的前一分钟 mark，已排除并计数，没有补价。完整月包和清单保存在 Kaggle notebook output。
 - v111 按月 expanding-window ridge 做了 9 个前向测试折（2026-03 至 2026-11），每折只用更早月份、折内训练集拟合标准化，并按目标期限 purge 会跨到测试月的训练行。15m/1h 各累计 26,397 个 OOS 决策（相邻目标窗口重叠，不能当独立样本）：15m sign accuracy 50.60%、多数类基线 50.48%、IC −0.0023；1h accuracy 50.61%、基线 50.35%、IC +0.0060。该轻量线性诊断未发现稳定方向信号；它不能证明 Transformer 无信号，但不支持开始 PPO 更新或专家轨迹预训练。
 - v112 在原 GPU notebook 完成 PPO oracle-observation 作弊诊断：合成单步环境走真实 rollout validator + learner，24 次更新；固定 512 条评估状态的 argmax 准确率从 48.63% 升至 100%，测试逻辑通过。v112 曾在最终汇报 cell 因 `flush=True` 错传给 `json.dumps` 报错；v113 修正后完整 `COMPLETE`，作弊测试仍为 100%，最终报告在 Kaggle `/kaggle/working/laya-binance-vision-year-202511-202611/ppo-oracle-cheat-test-report.json`。这是管线合成诊断，不代表市场策略有效。GPU quota 当前 7.66h 已用、22.34h 剩余。
+- v116 的非线性 walk-forward 首次失败于 MLP 启动：默认 `cuda` 的空 device index 被传入 PyTorch RNG；v117 修正并在原 GPU notebook Tesla T4 完成。v117 暴露 Binance metrics CSV 表头含 `symbol`，旧下载器拒绝全部 395 日文件；v118 修正后 OI/多空指标覆盖 37,761 个样本。v119 修正连续持仓基线的重复收费后完成最终 9 折报告，PPO 未更新；详细结果见[年度非线性 walk-forward 报告](laya-v1-annual-nonlinear-walkforward-2026-12-21.md)。
+- v119 方向收益准确率没有超过多数类基线（1h 51.15% 对 51.45%；4h 49.85% 对 52.45%；1d 47.22% 对 55.01%）；9 折平均 IC 分别 +0.032、约 0、-0.074，方向符号不稳定。已实现波动率 IC 则在 1h/4h/1d 均 9/9 折为正，均值 +0.668/+0.511/+0.412。4h 预测符号策略扣 14 bps 往返费后净收益合计 -29,707 bps，落后空仓、买入持有和 EMA；暂不启动市场 PPO 更新。
 
 ## 执行阶段与依赖
 
@@ -41,11 +43,11 @@
 2. **价值头改造与独立验证**：Actor GAE 与 critic Monte Carlo 目标已分开；v99 和 v102 checkpoint 均保留。
 3. **RL 环境与多 Agent rollout**：version 78 账本诊断与 v99/v100/v102 rollout 完成；v102 两批均保留完整轨迹，未筛除负回报样本。
 4. **Actor-Critic 与 PPO**：v102 完成一次受控更新，critic 校准明显改善，但策略净收益仍为负且 Validation 没有 LONG。
-5. **当前：信号与管线诊断优先**：年度行情与 9 折收益符号诊断已完成，但准确率接近基线且 IC 约为 0。等待 v112 合成 oracle PPO 作弊测试，确认 rollout/learner 能否利用明确观测信号。之后才做 5+2 bps 成本敏感性与完整评估指标；在真实特征预测未通过前不做专家轨迹预训练或真实市场 PPO 更新。v108 随机搜索结论仍是停止盲目扩量。
+5. **当前：信号诊断完成，研究波动率门控**：v119 9 折证据显示方向模型未胜多数类且交易回测落后空仓/EMA；波动率可预测性稳定。下一步先用现有前向预测评估“何时交易”的门控与成本覆盖，保留时间顺序；不启动当前方向 PPO 或专家轨迹训练，直到存在可复现的样本外优势。
 
 ## 当前暂停条件
 
-暂停下一次 optimizer 更新：v108 的 40,960 条随机轨迹仍未在 32 个窗口均值上找到正回报；top 0.1% 中 30/31 为随机轨迹，属于搜索后的挑选偏差。先分析这些随机精英的逐条动作与费用；不得把 v103/v106/v108 精英作为训练标签，也不得混入 on-policy batch。后续若继续训练，从 v102 checkpoint 开始并重新采集新 on-policy batch。
+暂停下一次市场 optimizer 更新：v119 的方向收益预测未胜多数类，简单交易回测低于空仓、买入持有和 EMA。下一步先检验波动率门控是否在独立月份带来净成本覆盖；不可把预测输出作为真值标签，也不可把旧轨迹混入 PPO on-policy batch。
 
 ## 历史材料
 
