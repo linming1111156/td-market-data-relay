@@ -33,7 +33,7 @@
 - version 108 的随机采样循环约运行 7,408 秒。GPU quota 最后为约 7.45h 已用、22.55h 剩余。
 - 2026-12-20 在原 Kaggle notebook v110 获取 Binance Vision 官方 USD-M 月包，覆盖 2025-11-01 至 2026-12-01（13 个月、568,800 分钟）；USDM 与 mark 1m 均无分钟缺口，39 个 klines/mark/Funding 月归档 SHA-256 校验通过。保留 1,184 个带前一完成 mark 分钟的 Funding 结算；区间起始边界有 1 条 Funding 没有下载范围内的前一分钟 mark，已排除并计数，没有补价。完整月包和清单保存在 Kaggle notebook output。
 - v111 按月 expanding-window ridge 做了 9 个前向测试折（2026-03 至 2026-11），每折只用更早月份、折内训练集拟合标准化，并按目标期限 purge 会跨到测试月的训练行。15m/1h 各累计 26,397 个 OOS 决策（相邻目标窗口重叠，不能当独立样本）：15m sign accuracy 50.60%、多数类基线 50.48%、IC −0.0023；1h accuracy 50.61%、基线 50.35%、IC +0.0060。该轻量线性诊断未发现稳定方向信号；它不能证明 Transformer 无信号，但不支持开始 PPO 更新或专家轨迹预训练。
-- v112 在原 GPU notebook 完成 PPO oracle-observation 作弊诊断：合成单步环境走真实 rollout validator + learner，24 次更新；固定 512 条评估状态的 argmax 准确率从 48.63% 升至 100%，测试逻辑通过。随后 notebook 仅在最终汇报 cell 因 `flush=True` 错传给 `json.dumps` 报错；v113 已修正汇报调用并重跑以确认 notebook 完整成功，当前为 `QUEUED`。这不是市场策略效果，也不解锁真实市场 PPO 训练。
+- v112 在原 GPU notebook 完成 PPO oracle-observation 作弊诊断：合成单步环境走真实 rollout validator + learner，24 次更新；固定 512 条评估状态的 argmax 准确率从 48.63% 升至 100%，测试逻辑通过。v112 曾在最终汇报 cell 因 `flush=True` 错传给 `json.dumps` 报错；v113 修正后完整 `COMPLETE`，作弊测试仍为 100%，最终报告在 Kaggle `/kaggle/working/laya-binance-vision-year-202511-202611/ppo-oracle-cheat-test-report.json`。这是管线合成诊断，不代表市场策略有效。GPU quota 当前 7.66h 已用、22.34h 剩余。
 
 ## 执行阶段与依赖
 
