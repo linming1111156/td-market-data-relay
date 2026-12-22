@@ -49,6 +49,7 @@ class NoNewCaptures(Exception):
  pass
 
 try:
+ status('started',dataset_ref=DATASET_REF,requested_since_utc=SINCE_UTC)
  phase='load-private-config'
  config=next(Path('/kaggle/input').rglob('relay.env'),None)
  if config is None: raise FileNotFoundError('private relay config is not mounted')
@@ -70,19 +71,23 @@ try:
    if metadata.get('id')==DATASET_REF:
     source_root=metadata_path.parent; break
  if source_root is None: raise FileNotFoundError('prior Kaggle increment dataset is not mounted')
+ status('prior_dataset_found',dataset_ref=DATASET_REF)
  phase='prepare-working-output'
  # Kaggle can retain /kaggle/working when a cell or Draft Session is retried.
  # Rebuild only the generated cumulative copy from the mounted dataset.
  if OUT.exists(): shutil.rmtree(OUT)
  phase='copy-prior-dataset'
  shutil.copytree(source_root,OUT)
+ status('prior_dataset_copied',dataset_ref=DATASET_REF)
 
  phase='fetch-relay-index'
  since_ns=int(datetime.strptime(SINCE_UTC,'%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc).timestamp()*1_000_000_000)
  query=urllib.parse.urlencode({'since_ns':since_ns,'stream':'','symbol':''})
  request=urllib.request.Request(BASE_URL+'/v1/captures?'+query,
   headers={'Authorization':'Bearer '+api_key,'User-Agent':'td-market-kaggle-increment-sync/1.0'})
- with urllib.request.urlopen(request,timeout=60) as response: index=json.load(response)
+ phase='fetch-relay-index'
+ status('fetching_relay_index',requested_since_utc=SINCE_UTC,relay_endpoint_host=urllib.parse.urlparse(BASE_URL).hostname)
+ with urllib.request.urlopen(request,timeout=300) as response: index=json.load(response)
  if index.get('schema')!='td_market_data_relay_index_v1' or not isinstance(index.get('captures'),list):
   raise ValueError('unsupported Relay index schema')
  phase='validate-relay-index'
