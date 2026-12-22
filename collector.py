@@ -38,6 +38,7 @@ SUPPORTED_STREAMS = frozenset({
     "spot-depth", "spot-trades", "spot-klines-1m",
     "usdm-depth", "usdm-funding-mark", "usdm-finalized-funding",
     "usdm-aggtrades", "usdm-klines-1m",
+    "spot-book-ticker", "usdm-book-ticker", "usdm-force-order", "usdm-open-interest",
 })
 
 
@@ -226,7 +227,9 @@ class CaptureFile:
             "stream": kind,
             "symbol": symbol,
             "source_url": ("https://fapi.binance.com/fapi/v1/fundingRate"
-                           if kind == "usdm-finalized-funding" else websocket_url(kind, symbol)),
+                           if kind == "usdm-finalized-funding" else
+                           "https://fapi.binance.com/fapi/v1/openInterest"
+                           if kind == "usdm-open-interest" else websocket_url(kind, symbol)),
             "source_host_id": os.environ.get("SOURCE_HOST_ID", "vps-market-data"),
             "source_revision": source_revision,
             "collector_executable_path": str(Path(__file__).resolve()),
@@ -390,6 +393,26 @@ def fetch_finalized_funding(symbol: str, start_time_ms: int) -> tuple[list[dict[
     return rows, raw.decode("utf-8"), url, status
 
 
+def fetch_open_interest(symbol: str) -> tuple[dict[str, Any], str, str, int]:
+    query = urllib.parse.urlencode({"symbol": symbol})
+    url = f"https://fapi.binance.com/fapi/v1/openInterest?{query}"
+    request = urllib.request.Request(url, headers={"Accept": "application/json"})
+    with open_request(request, timeout=15) as response:
+        status = response.status
+        raw = response.read(MAX_FRAME_BYTES + 1)
+    if status != 200:
+        raise ValueError(f"Open Interest endpoint returned HTTP {status}")
+    if len(raw) > MAX_FRAME_BYTES:
+        raise ValueError("Open Interest response exceeds one MiB")
+    value = json.loads(raw)
+    if (not isinstance(value, dict) or value.get("symbol") != symbol
+            or not isinstance(value.get("openInterest"), str)
+            or not decimal.Decimal(value["openInterest"]).is_finite()
+            or not isinstance(value.get("time"), int)):
+        raise ValueError("Open Interest response has an invalid schema")
+    return value, raw.decode("utf-8"), url, status
+
+
 def read_or_initialize_funding_cursor(path: Path) -> tuple[int, int]:
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -493,6 +516,49 @@ async def run_finalized_funding_capture(args: argparse.Namespace, shutdown: asyn
                   f"records={capture.observations} gaps={capture.gaps}")
 
 
+async def run_open_interest_capture(args: argparse.Namespace, shutdown: asyncio.Event) -> None:
+    symbol = args.symbol.upper()
+    root = Path(args.hot_root)
+    root.mkdir(parents=True, exist_ok=True)
+    capture = CaptureFile(root, "usdm-open-interest", symbol, args.max_bytes,
+                          os.environ.get("SOURCE_REVISION", "unreleased"), args.max_gap_ms)
+    attempt = 0
+    stop_reason = "duration_elapsed"
+    stop_at = time.monotonic() + args.duration_seconds
+    try:
+        while time.monotonic() < stop_at and not shutdown.is_set():
+            attempt += 1
+            request_started_ns = now_ns()
+            try:
+                value, raw, url, status = await asyncio.to_thread(fetch_open_interest, symbol)
+                capture.frame(now_ns(), time.monotonic_ns(), raw,
+                              request_url=url, request_started_at_unix_ns=request_started_ns,
+                              http_status=status, exchange_time_ms=value["time"],
+                              open_interest=value["openInterest"], poll_attempt=attempt)
+            except CaptureLimit:
+                stop_reason = "capture_byte_limit"
+                break
+            except Exception as error:
+                details = funding_api_error_details(error, capture.network_proxy_mode)
+                error_class = str(details["error_class"])
+                capture.error_class_counts[error_class] = capture.error_class_counts.get(error_class, 0) + 1
+                capture.gap("open_interest_api_poll_failed", request_start_time_ms=request_started_ns // 1_000_000,
+                            attempt=attempt, **details)
+                capture.record("open_interest_api_error", recorded_at_unix_ns=now_ns(),
+                               request_start_time_ms=request_started_ns // 1_000_000, **details)
+            if capture.bytes >= args.max_bytes - 8192:
+                stop_reason = "capture_byte_limit"
+                break
+            try:
+                await asyncio.wait_for(shutdown.wait(), min(args.poll_seconds, max(0, stop_at - time.monotonic())))
+            except asyncio.TimeoutError:
+                pass
+    finally:
+        capture.close("sigterm" if shutdown.is_set() else stop_reason)
+        print(f"Open Interest capture stopped: {capture.path} records={capture.observations} "
+              f"gaps={capture.gaps}", flush=True)
+
+
 def websocket_url(kind: str, symbol: str) -> str:
     lowered = symbol.lower()
     if kind == "spot-depth":
@@ -505,6 +571,12 @@ def websocket_url(kind: str, symbol: str) -> str:
         return f"wss://stream.binance.com:443/ws/{lowered}@kline_1m"
     if kind == "usdm-funding-mark":
         return f"wss://fstream.binance.com/market/ws/{lowered}@markPrice@1s"
+    if kind == "spot-book-ticker":
+        return f"wss://stream.binance.com:443/ws/{lowered}@bookTicker"
+    if kind == "usdm-book-ticker":
+        return f"wss://fstream.binance.com/market/ws/{lowered}@bookTicker"
+    if kind == "usdm-force-order":
+        return f"wss://fstream.binance.com/market/ws/{lowered}@forceOrder"
     if kind == "usdm-aggtrades":
         return f"wss://fstream.binance.com/market/ws/{lowered}@aggTrade"
     if kind == "usdm-klines-1m":
@@ -683,7 +755,8 @@ async def receive_observation_session(
         last_receive_mono = time.monotonic_ns()
         while time.monotonic() < stop_at and not shutdown.is_set():
             stop_remaining = stop_at - time.monotonic()
-            gap_remaining_ns = max_gap_ms * 1_000_000 - (time.monotonic_ns() - last_receive_mono)
+            gap_remaining_ns = (stop_remaining * 1_000_000_000 if kind == "usdm-force-order"
+                                else max_gap_ms * 1_000_000 - (time.monotonic_ns() - last_receive_mono))
             if gap_remaining_ns <= 0:
                 gap_ns = time.monotonic_ns() - last_receive_mono
                 capture.gap("websocket_receive_timeout", receive_gap_ns=gap_ns,
@@ -696,7 +769,7 @@ async def receive_observation_session(
                 if shutdown.is_set() or time.monotonic() >= stop_at:
                     break
                 gap_ns = time.monotonic_ns() - last_receive_mono
-                if gap_ns >= max_gap_ms * 1_000_000:
+                if kind != "usdm-force-order" and gap_ns >= max_gap_ms * 1_000_000:
                     capture.gap("websocket_receive_timeout", receive_gap_ns=gap_ns,
                                 max_gap_ms=max_gap_ms, session_id=session_id)
                     raise ConnectionError("observation WebSocket receive gap exceeded configured limit")
@@ -704,7 +777,7 @@ async def receive_observation_session(
             received_ns = now_ns()
             monotonic_ns = time.monotonic_ns()
             delay_ns = monotonic_ns - last_receive_mono
-            if delay_ns > max_gap_ms * 1_000_000:
+            if kind != "usdm-force-order" and delay_ns > max_gap_ms * 1_000_000:
                 capture.gap("receive_gap_exceeded", receive_gap_ns=delay_ns, session_id=session_id)
                 raise ConnectionError("observation receive gap exceeded configured limit")
             last_receive_mono = monotonic_ns
@@ -765,13 +838,34 @@ async def receive_observation_session(
                               event_time_ms=update.get("E"), kline_open_time_ms=open_ms,
                               kline_close_time_ms=close_ms, kline_interval="1m",
                               kline_closed=is_closed, accepted_for_sequence=True)
-            else:
+            elif kind == "usdm-funding-mark":
                 if update.get("e") != "markPriceUpdate" or update.get("s") != symbol:
                     raise ValueError("unexpected USD-M Mark Price event identity")
+                mark_price, index_price = update.get("p"), update.get("i")
+                premium_index = None
+                if isinstance(mark_price, str) and isinstance(index_price, str):
+                    index = decimal.Decimal(index_price)
+                    if index != 0:
+                        premium_index = str((decimal.Decimal(mark_price) - index) / index)
                 capture.frame(received_ns, monotonic_ns, raw, session_id=session_id,
                               event_time_ms=update.get("E"), mark_price=update.get("p"),
-                              index_price=update.get("i"), funding_rate=update.get("r"),
+                              index_price=update.get("i"), premium_index=premium_index,
+                              funding_rate=update.get("r"),
                               next_funding_time_ms=update.get("T"))
+            elif kind in {"spot-book-ticker", "usdm-book-ticker"}:
+                if update.get("e") != "bookTicker" or update.get("s") != symbol:
+                    raise ValueError(f"unexpected {kind} event identity")
+                capture.frame(received_ns, monotonic_ns, raw, session_id=session_id,
+                              event_time_ms=update.get("E"), update_id=update.get("u"),
+                              best_bid_price=update.get("b"), best_bid_quantity=update.get("B"),
+                              best_ask_price=update.get("a"), best_ask_quantity=update.get("A"))
+            elif kind == "usdm-force-order":
+                order = update.get("o")
+                if (update.get("e") != "forceOrder" or not isinstance(order, dict)
+                        or order.get("s") != symbol):
+                    raise ValueError("unexpected USD-M force order event identity")
+                capture.frame(received_ns, monotonic_ns, raw, session_id=session_id,
+                              event_time_ms=update.get("E"), order=order)
         capture.record("session_disconnected", recorded_at_unix_ns=now_ns(), session_id=session_id,
                        reason="local_shutdown" if shutdown.is_set() else "hourly_rotation")
 
@@ -786,6 +880,9 @@ async def run_capture(args: argparse.Namespace) -> None:
         loop.add_signal_handler(sig, shutdown.set)
     if args.kind == "usdm-finalized-funding":
         await run_finalized_funding_capture(args, shutdown)
+        return
+    if args.kind == "usdm-open-interest":
+        await run_open_interest_capture(args, shutdown)
         return
     source_revision = os.environ.get("SOURCE_REVISION", "unreleased")
     capture: CaptureFile | None = None

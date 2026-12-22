@@ -51,29 +51,25 @@ services:
     <<: *collector
     command: ["--kind", "usdm-depth", "--symbol", "${USDM_SYMBOL:-BTCUSDT}"]
 
-  spot-trades:
+  spot-book-ticker:
     <<: *collector
-    command: ["--kind", "spot-trades", "--symbol", "${SPOT_SYMBOL:-BTCUSDT}"]
+    command: ["--kind", "spot-book-ticker", "--symbol", "${SPOT_SYMBOL:-BTCUSDT}"]
 
-  spot-klines-1m:
+  usdm-book-ticker:
     <<: *collector
-    command: ["--kind", "spot-klines-1m", "--symbol", "${SPOT_SYMBOL:-BTCUSDT}"]
+    command: ["--kind", "usdm-book-ticker", "--symbol", "${USDM_SYMBOL:-BTCUSDT}"]
 
   usdm-funding-mark:
     <<: *collector
     command: ["--kind", "usdm-funding-mark", "--symbol", "${USDM_SYMBOL:-BTCUSDT}"]
 
-  usdm-finalized-funding:
+  usdm-force-order:
     <<: *collector
-    command: ["--kind", "usdm-finalized-funding", "--symbol", "${USDM_SYMBOL:-BTCUSDT}"]
+    command: ["--kind", "usdm-force-order", "--symbol", "${USDM_SYMBOL:-BTCUSDT}"]
 
-  usdm-aggtrades:
+  usdm-open-interest:
     <<: *collector
-    command: ["--kind", "usdm-aggtrades", "--symbol", "${USDM_SYMBOL:-BTCUSDT}"]
-
-  usdm-klines-1m:
-    <<: *collector
-    command: ["--kind", "usdm-klines-1m", "--symbol", "${USDM_SYMBOL:-BTCUSDT}"]
+    command: ["--kind", "usdm-open-interest", "--symbol", "${USDM_SYMBOL:-BTCUSDT}", "--poll-seconds", "5"]
 
   relay:
     image: ghcr.io/linming1111156/td-market-data-relay:${IMAGE_TAG:-manual}

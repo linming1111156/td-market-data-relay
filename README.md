@@ -15,19 +15,18 @@ not collect account, balance, order, API-key, or other private data.
 
 ## Streams included
 
-The Compose file runs one collector for each stream, currently defaulting to
-`BTCUSDT`:
+The Compose file runs only streams that cannot be reliably reconstructed later,
+currently defaulting to `BTCUSDT`:
 
 | Service | Data |
 | --- | --- |
 | `spot-depth` | Spot depth diffs plus the REST snapshot used to bridge each connection |
-| `spot-trades` | Spot public trade events |
-| `spot-klines-1m` | Spot 1-minute candle updates, including provisional and finalized events |
 | `usdm-depth` | USD-M futures depth diffs plus the REST snapshot used to bridge each connection |
-| `usdm-funding-mark` | USD-M mark price and funding-rate updates |
-| `usdm-finalized-funding` | Finalized USD-M funding settlements from the public REST history endpoint |
-| `usdm-aggtrades` | USD-M aggregated public trades with exchange aggregate-trade IDs |
-| `usdm-klines-1m` | USD-M 1-minute candle updates, including provisional and finalized events |
+| `spot-book-ticker` | Spot best bid and ask updates |
+| `usdm-book-ticker` | USD-M best bid and ask updates |
+| `usdm-funding-mark` | USD-M mark price, index price, funding rate, and derived premium index at 1-second cadence |
+| `usdm-force-order` | USD-M liquidation events |
+| `usdm-open-interest` | USD-M Open Interest sampled from REST every 5 seconds |
 
 Each append-only JSONL capture records original exchange frames, receive wall
 and monotonic times, SHA-256 digests, connection lifecycle, and detectable
@@ -35,21 +34,17 @@ sequence or receive-time gaps. Depth streams reconnect with a bounded backoff
 and take a fresh REST snapshot for each new WebSocket session. A capture rotates
 after one hour and is capped at 256 MiB by default.
 
-The current scope is live public streams. It does not include private Spot
-portfolio snapshots or historical training data. Additional symbols can be
-enabled by adding collector services to `compose.yaml`.
+The current scope is public market data that needs continuous capture. It does
+not include private Spot portfolio snapshots or historical training data.
+Additional symbols can be enabled by adding collector services to `compose.yaml`.
 
-The Futures aggregate-trade and finalized-candle collectors fill the gap
-between the existing market microstructure captures and the project's public
-Futures research inputs. Aggregate trade IDs and finalized 1-minute candle
-open times are checked for discontinuities; any reconnect or gap remains
-explicit in the raw capture and makes that capture unsuitable for a complete
-window until a fresh contiguous segment is collected. USD-M aggregate trades
-and candles use Binance's `/market` WebSocket route, while depth uses `/public`
-and Mark Price uses `/market` as documented in the official
+Trade, kline, and finalized-funding collectors remain available in the source
+for manual use, but Compose does not start them because Binance REST/history
+endpoints can recover those data. USD-M depth uses `/public`; Mark Price,
+Book Ticker, and force-order streams use `/market` as documented in the official
 [USD-M WebSocket connection guide](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/websocket-market-streams/Connect).
 
-`usdm-finalized-funding` polls Binance's public Funding Rate History endpoint
+`usdm-finalized-funding`, when run manually, polls Binance's public Funding Rate History endpoint
 once a minute. Its persisted cursor is initialized to the collector's current
 time, so it does not backfill historical Funding; on restart it resumes after
 the last settlement already written to the raw capture. Each response retains
