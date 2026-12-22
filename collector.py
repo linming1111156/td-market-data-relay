@@ -574,7 +574,7 @@ def websocket_url(kind: str, symbol: str) -> str:
     if kind == "spot-book-ticker":
         return f"wss://stream.binance.com:443/ws/{lowered}@bookTicker"
     if kind == "usdm-book-ticker":
-        return f"wss://fstream.binance.com/market/ws/{lowered}@bookTicker"
+        return f"wss://fstream.binance.com/public/ws/{lowered}@bookTicker"
     if kind == "usdm-force-order":
         return f"wss://fstream.binance.com/market/ws/{lowered}@forceOrder"
     if kind == "usdm-aggtrades":
@@ -853,7 +853,12 @@ async def receive_observation_session(
                               funding_rate=update.get("r"),
                               next_funding_time_ms=update.get("T"))
             elif kind in {"spot-book-ticker", "usdm-book-ticker"}:
-                if update.get("e") != "bookTicker" or update.get("s") != symbol:
+                # Spot's individual bookTicker stream omits the event type;
+                # USD-M includes e=bookTicker. Both carry the symbol and
+                # best bid/ask fields.
+                if (update.get("e") not in {None, "bookTicker"}
+                        or update.get("s") != symbol
+                        or not all(key in update for key in ("b", "B", "a", "A"))):
                     raise ValueError(f"unexpected {kind} event identity")
                 capture.frame(received_ns, monotonic_ns, raw, session_id=session_id,
                               event_time_ms=update.get("E"), update_id=update.get("u"),
