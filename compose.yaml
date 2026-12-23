@@ -118,6 +118,7 @@ services:
     environment:
       HOME: /tmp/kaggle-uploader
       KAGGLE_CONFIG_DIR: /tmp/kaggle-uploader/.kaggle
+      TMPDIR: /var/lib/td-market-data/state/kaggle-upload-tmp
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=64m
     volumes:
