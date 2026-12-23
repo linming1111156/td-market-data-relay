@@ -22,6 +22,7 @@ from extract_kaggle_zip_sparse import extract
 DATASET_REF = "minglinl99/td-market-vps-captures-increment-20261120"
 BASE_VERSION = 79
 INCREMENT_VERSIONS = (80, 81, 82)
+UPLOAD_PART_BYTES = 512 * 1024 * 1024
 
 
 def now_utc() -> str:
@@ -224,6 +225,12 @@ def build_cumulative_docs(dataset_root: Path, source_versions: list[int],
     (dataset_root / "relay-upload-manifest.json").write_text(
         json.dumps(combined_upload, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
     )
+    (dataset_root / "relay-cumulative-parts.json").write_text(json.dumps({
+        "schema": "td_market_data_cumulative_parts_v1",
+        "format": "ZIP_STORED; paths inside each part are relative to this dataset",
+        "maximum_uncompressed_part_bytes": UPLOAD_PART_BYTES,
+        "part_files": "cumulative-part-NNNN.zip at dataset root",
+    }, ensure_ascii=False, sort_keys=True, indent=2) + "\n")
     readme = """# TD VPS market captures
 
 This Kaggle version is a cumulative, verified snapshot. It restores the full
@@ -238,6 +245,8 @@ under `upload-batches/`. `relay-index-snapshot.json`,
 `relay-quality-events.json`, and `.relay-losses.jsonl` are the supporting
 Relay index and quality snapshot from the base dataset version 79, published
 on 2026-12-18.
+The `cumulative-part-NNNN.zip` files contain the snapshot in bounded parts;
+extract them to restore the paths listed in the manifests.
 """
     (dataset_root / "README.md").write_text(readme)
     metadata = {
@@ -258,12 +267,57 @@ on 2026-12-18.
 
 
 def publish(dataset_root: Path, dataset: str, expected_current_version: int) -> int:
-    command = [
-        "kaggle", "datasets", "version", "-p", str(dataset_root),
-        "-m", "Restore verified cumulative Relay capture snapshot from versions 79-82",
-        "--dir-mode", "zip", "--keep-tabular",
-    ]
-    subprocess.run(command, check=True)
+    from kaggle.api.kaggle_api_extended import KaggleApi
+
+    api = KaggleApi()
+    api.authenticate()
+    original_upload_files = api.upload_files
+
+    def upload_files_with_parts(request, resources, folder, blob_type, upload_context,
+                                quiet=False, dir_mode="skip", ignore_patterns=None):
+        original_upload_files(request, resources, folder, blob_type, upload_context,
+                              quiet, "skip", ignore_patterns)
+        omitted = {
+            "dataset-metadata.json", "README.md", "relay-increment-manifest.json",
+            "relay-cumulative-manifest.json", "relay-upload-manifest.json",
+            "relay-cumulative-parts.json", "relay-index-snapshot.json",
+            "relay-quality-events.json", ".relay-losses.jsonl",
+        }
+        paths = [p for p in sorted(dataset_root.rglob("*"))
+                 if p.is_file() and not p.is_symlink() and p.name not in omitted]
+        groups: list[list[Path]] = []
+        current: list[Path] = []
+        current_size = 0
+        for path in paths:
+            size = path.stat().st_size
+            if current and current_size + size > UPLOAD_PART_BYTES:
+                groups.append(current)
+                current, current_size = [], 0
+            current.append(path)
+            current_size += size
+        if current:
+            groups.append(current)
+        temp_dir = Path(os.environ.get("TMPDIR", "/tmp"))
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        for index, group in enumerate(groups, start=1):
+            name = f"cumulative-part-{index:04d}.zip"
+            archive_path = temp_dir / name
+            with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_STORED,
+                                 allowZip64=True) as archive:
+                for source in group:
+                    archive.write(source, source.relative_to(dataset_root).as_posix())
+            uploaded = api._upload_file(name, str(archive_path), blob_type,
+                                        upload_context, quiet, resources)
+            request.files.append(api._new_file(uploaded))
+            archive_path.unlink()
+            print(f"uploaded_part={name} files={len(group)}", flush=True)
+
+    api.upload_files = upload_files_with_parts
+    api.dataset_create_version(
+        str(dataset_root),
+        "Restore verified cumulative Relay capture snapshot from versions 79-82",
+        quiet=True, convert_to_csv=False, dir_mode="skip",
+    )
     final = status(dataset)
     version = int(final.get("current_version_number", -1))
     if final.get("status") != "ready" or version != expected_current_version + 1:
@@ -282,6 +336,7 @@ def publish(dataset_root: Path, dataset: str, expected_current_version: int) -> 
         "relay-increment-manifest.json",
         "relay-cumulative-manifest.json",
         "relay-upload-manifest.json",
+        "relay-cumulative-parts.json",
         "relay-index-snapshot.json",
         "relay-quality-events.json",
     }
