@@ -105,7 +105,7 @@ services:
     mem_limit: 512m
     user: "10001:10001"
     entrypoint: ["python3", "/app/scripts/kaggle_archive_uploader.py"]
-    command: ["--archive-root", "/var/lib/td-market-data/archive", "--state-root", "/var/lib/td-market-data/state", "--dataset", "minglinl99/td-market-vps-captures-increment-20261120", "--poll-seconds", "300"]
+    command: ["--archive-root", "/var/lib/td-market-data/archive", "--state-root", "/var/lib/td-market-data/state/kaggle-live-increments", "--dataset", "minglinl99/td-market-vps-live-increments-20261223", "--poll-seconds", "300"]
     restart: unless-stopped
     init: true
     read_only: true

@@ -108,10 +108,21 @@ def stage_batch(stage_root: Path, dataset: str, archive_root: Path,
     owner, slug = dataset.split("/", 1)
     (stage_root / "dataset-metadata.json").write_text(json.dumps({
         "id": f"{owner}/{slug}",
-        "title": "TD VPS Captures Increment 2026-11-20",
-        "subtitle": "Private BTCUSDT VPS shards incrementally synced from Relay",
+        "title": "TD VPS Live Incremental Captures 2026-12-23",
+        "subtitle": "Private BTCUSDT VPS capture batches synced from Relay",
+        "description": (
+            "A separate dataset for new Relay captures collected from 2026-12-23 onward. "
+            "Each Kaggle version is one incremental batch; earlier batches remain available "
+            "in dataset version history. Historical cumulative data remains in the original dataset."
+        ),
         "licenses": [{"name": "CC0-1.0"}],
     }, indent=2) + "\n")
+    (stage_root / "README.md").write_text(
+        "# TD VPS live incremental captures\n\n"
+        "This dataset is separate from the historical cumulative dataset. Version 1 is the "
+        "initial batch; each later version contains only newly archived Relay captures. "
+        "Earlier batches remain available through Kaggle dataset version history.\n"
+    )
     manifest: list[dict[str, Any]] = []
     for entry in batch:
         relative = Path(entry["path"])
