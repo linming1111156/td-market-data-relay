@@ -122,7 +122,7 @@ services:
       - /tmp:rw,noexec,nosuid,size=64m
     volumes:
       - market-data:/var/lib/td-market-data
-      - ./secrets/kaggle:/run/kaggle:ro
+      - /root/.kaggle/access_token:/run/kaggle/access_token:ro
 
   cloudflared:
     image: cloudflare/cloudflared:latest
