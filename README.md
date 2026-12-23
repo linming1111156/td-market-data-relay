@@ -452,10 +452,13 @@ make another copy of the compressed data on the VPS.
 
 The worker needs a Kaggle API token at
 `/root/td-market-data-relay/secrets/kaggle/access_token` on the VPS. Create the
-file with mode `0600`, put the token in it without printing it, and restart the
-uploader container. The standard legacy `kaggle.json` credential file is also
-accepted at `secrets/kaggle/kaggle.json`. With no credential present, the
-worker remains scheduled and retains all pending archives.
+directory with owner `root`, group `10001`, and mode `0750`. Create the token
+file with owner `root`, group `10001`, and mode `0640`, put the token in it
+without printing it, and restart the uploader container. The standard legacy
+`kaggle.json` credential file is also accepted at
+`secrets/kaggle/kaggle.json` with the same ownership and mode. With no
+credential present, the worker remains scheduled and retains all pending
+archives.
 The local sync worker persists new
 loss records in `.relay-losses.jsonl` under its output root. If the VPS cannot
 record a discard safely, it keeps the capture and reports that the quota could
