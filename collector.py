@@ -196,6 +196,13 @@ class CaptureFile:
         self.kind = kind
         self.symbol = symbol
         self.max_bytes = max_bytes
+        self.source_revision = source_revision
+        self.max_gap_ms = max_gap_ms
+        proxy_url = configured_socks5_proxy()
+        self.network_proxy_mode = urllib.parse.urlsplit(proxy_url).scheme if proxy_url else "system_default"
+        self._start_segment()
+
+    def _start_segment(self) -> None:
         self.bytes = 0
         self.observations = 0
         self.gaps = 0
@@ -212,39 +219,79 @@ class CaptureFile:
         self.receiver_queue_high_water = 0
         self.max_interframe_delay_ns = 0
         stamp = utc_stamp(now_ns())
-        self.path = self.root / kind / symbol / f"{symbol}-{stamp}-{uuid.uuid4().hex}.jsonl"
+        self.path = self.root / self.kind / self.symbol / f"{self.symbol}-{stamp}-{uuid.uuid4().hex}.jsonl"
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.file = self.path.open("xb", buffering=0)
         fcntl.flock(self.file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        proxy_url = configured_socks5_proxy()
-        self.network_proxy_mode = urllib.parse.urlsplit(proxy_url).scheme if proxy_url else "system_default"
-        self._write({
+        self._write_direct({
             "schema": "td_public_market_capture_record",
             "version": 1,
             "record_type": "capture_started",
             "recorded_at_unix_ns": now_ns(),
             "recorded_at_monotonic_ns": time.monotonic_ns(),
-            "stream": kind,
-            "symbol": symbol,
+            "stream": self.kind,
+            "symbol": self.symbol,
             "source_url": ("https://fapi.binance.com/fapi/v1/fundingRate"
-                           if kind == "usdm-finalized-funding" else
+                           if self.kind == "usdm-finalized-funding" else
                            "https://fapi.binance.com/fapi/v1/openInterest"
-                           if kind == "usdm-open-interest" else websocket_url(kind, symbol)),
+                           if self.kind == "usdm-open-interest" else websocket_url(self.kind, self.symbol)),
             "source_host_id": os.environ.get("SOURCE_HOST_ID", "vps-market-data"),
-            "source_revision": source_revision,
+            "source_revision": self.source_revision,
             "collector_executable_path": str(Path(__file__).resolve()),
             "collector_executable_sha256": sha256_file(Path(__file__).resolve()),
             "network_proxy_mode": self.network_proxy_mode,
-            "max_gap_ms": max_gap_ms,
-            "max_output_bytes": max_bytes,
+            "max_gap_ms": self.max_gap_ms,
+            "max_output_bytes": self.max_bytes,
         }, reserve=4096)
 
-    def _write(self, record: dict[str, Any], reserve: int = 0) -> None:
+    def _write_direct(self, record: dict[str, Any], reserve: int = 0) -> None:
         line = compact_json(record)
         if self.bytes + len(line) + reserve > self.max_bytes:
             raise CaptureLimit("capture byte limit reached")
         self.file.write(line)
         self.bytes += len(line)
+
+    def _write(self, record: dict[str, Any], reserve: int = 0) -> None:
+        line = compact_json(record)
+        if self.bytes + len(line) + reserve > self.max_bytes:
+            self._rotate()
+            line = compact_json(record)
+        if self.bytes + len(line) + reserve > self.max_bytes:
+            raise CaptureLimit("record cannot fit in an empty capture file")
+        self.file.write(line)
+        self.bytes += len(line)
+
+    def _stopped_record(self, reason: str) -> dict[str, Any]:
+        usage = resource.getrusage(resource.RUSAGE_SELF)
+        return {
+            "schema": "td_public_market_capture_record",
+            "version": 1,
+            "record_type": "capture_stopped",
+            "recorded_at_unix_ns": now_ns(),
+            "recorded_at_monotonic_ns": time.monotonic_ns(),
+            "reason": reason,
+            "observation_count": self.observations,
+            "gap_count": self.gaps,
+            "disconnect_count": self.disconnects,
+            "gap_reason_counts": self.gap_reason_counts,
+            "error_class_counts": self.error_class_counts,
+            "http_status_counts": self.http_status_counts,
+            "bytes_before_stop_record": self.bytes,
+            "process_user_cpu_seconds": round(max(0.0, usage.ru_utime - self.process_user_cpu_start), 6),
+            "process_system_cpu_seconds": round(max(0.0, usage.ru_stime - self.process_system_cpu_start), 6),
+            "process_rss_kib": process_rss_kib(),
+            "receiver_queue_limit": self.receiver_queue_limit,
+            "receiver_queue_high_water": self.receiver_queue_high_water,
+            "max_interframe_delay_ns": self.max_interframe_delay_ns,
+        }
+
+    def _rotate(self) -> None:
+        previous_path = self.path
+        self._write_direct(self._stopped_record("capture_byte_limit"))
+        os.fsync(self.file.fileno())
+        self.file.close()
+        self._start_segment()
+        print(f"capture file rotated without reconnect: {previous_path}", flush=True)
 
     def record(self, record_type: str, **fields: Any) -> None:
         self._write({
@@ -280,21 +327,9 @@ class CaptureFile:
         self.observations += 1
 
     def gap(self, reason: str, **fields: Any) -> None:
-        self.gaps += 1
-        self.gap_reason_counts[reason] = self.gap_reason_counts.get(reason, 0) + 1
         self.record("gap_detected", detected_at_unix_ns=now_ns(), reason=reason, **fields)
-
-    def mark_capture_limit_gap(self) -> None:
-        reason = "capture_byte_limit_boundary"
         self.gaps += 1
         self.gap_reason_counts[reason] = self.gap_reason_counts.get(reason, 0) + 1
-        self._write({
-            "schema": "td_public_market_capture_record",
-            "version": 1,
-            "record_type": "gap_detected",
-            "detected_at_unix_ns": now_ns(),
-            "reason": reason,
-        })
 
     def record_funding_api_error(self, error: Exception, request_start_time_ms: int) -> None:
         details = funding_api_error_details(error, self.network_proxy_mode)
@@ -316,32 +351,7 @@ class CaptureFile:
     def close(self, reason: str) -> None:
         if self.file.closed:
             return
-        usage = resource.getrusage(resource.RUSAGE_SELF)
-        self._write({
-            "schema": "td_public_market_capture_record",
-            "version": 1,
-            "record_type": "capture_stopped",
-            "recorded_at_unix_ns": now_ns(),
-            "recorded_at_monotonic_ns": time.monotonic_ns(),
-            "reason": reason,
-            "observation_count": self.observations,
-            "gap_count": self.gaps,
-            "disconnect_count": self.disconnects,
-            "gap_reason_counts": self.gap_reason_counts,
-            "error_class_counts": self.error_class_counts,
-            "http_status_counts": self.http_status_counts,
-            "bytes_before_stop_record": self.bytes,
-            "process_user_cpu_seconds": round(
-                max(0.0, usage.ru_utime - self.process_user_cpu_start), 6
-            ),
-            "process_system_cpu_seconds": round(
-                max(0.0, usage.ru_stime - self.process_system_cpu_start), 6
-            ),
-            "process_rss_kib": process_rss_kib(),
-            "receiver_queue_limit": self.receiver_queue_limit,
-            "receiver_queue_high_water": self.receiver_queue_high_water,
-            "max_interframe_delay_ns": self.max_interframe_delay_ns,
-        })
+        self._write(self._stopped_record(reason))
         os.fsync(self.file.fileno())
         self.file.close()
 
@@ -558,9 +568,6 @@ async def run_open_interest_capture(args: argparse.Namespace, shutdown: asyncio.
                             attempt=attempt, **details)
                 capture.record("open_interest_api_error", recorded_at_unix_ns=now_ns(),
                                request_start_time_ms=request_started_ns // 1_000_000, **details)
-            if capture.bytes >= args.max_bytes - 8192:
-                stop_reason = "capture_byte_limit"
-                break
             try:
                 await asyncio.wait_for(shutdown.wait(), min(args.poll_seconds, max(0, stop_at - time.monotonic())))
             except asyncio.TimeoutError:
@@ -925,23 +932,16 @@ async def run_capture(args: argparse.Namespace) -> None:
                                                       shutdown)
                 retry = 1.0
             except CaptureLimit:
-                stop_reason = "capture_byte_limit"
-                capture.mark_capture_limit_gap()
-                capture.close(stop_reason)
-                print(f"capture rotated: {capture.path} reason={stop_reason} "
-                      f"records={capture.observations} gaps={capture.gaps} "
-                      f"disconnects={capture.disconnects}", flush=True)
-                capture = None
-                retry = 1.0
-                continue
+                stop_reason = "capture_record_exceeds_limit"
+                break
             except SequenceGap as error:
                 # A sequence gap invalidates the current logical segment. Keep
                 # its evidence and close it with a non-healthy stop reason;
                 # then reconnect from a fresh high-water mark and fresh file.
-                capture.disconnects += 1
                 capture.record("session_disconnected", recorded_at_unix_ns=now_ns(),
                                attempt=attempt, reason=f"{type(error).__name__}: {error}",
                                reconnect_delay_ms=int(retry * 1000))
+                capture.disconnects += 1
                 capture.close("sequence_gap")
                 print(f"capture segment discarded: {capture.path} reason=sequence_gap "
                       f"gaps={capture.gaps} disconnects={capture.disconnects}", flush=True)
@@ -957,10 +957,10 @@ async def run_capture(args: argparse.Namespace) -> None:
                 retry = min(retry * 2, 60.0)
                 continue
             except Exception as error:
-                capture.disconnects += 1
                 capture.record("session_disconnected", recorded_at_unix_ns=now_ns(),
                                attempt=attempt, reason=f"{type(error).__name__}: {error}",
                                reconnect_delay_ms=int(retry * 1000))
+                capture.disconnects += 1
                 if shutdown.is_set() or time.monotonic() >= stop_at:
                     break
                 try:

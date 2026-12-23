@@ -307,7 +307,7 @@ def capture_quality(path: Path) -> dict[str, object]:
         raise OSError("capture quality counters are invalid")
     trainable = bool(
         closed and gap_count == 0 and disconnect_count == 0
-        and stop_reason in {"duration_elapsed", "sigterm"}
+        and stop_reason in {"duration_elapsed", "sigterm", "capture_byte_limit"}
     )
     quality: dict[str, object] = {
         "capture_started_at_ns": started_ns,
