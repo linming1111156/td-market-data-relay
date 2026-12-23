@@ -151,6 +151,12 @@ def upload_batch(stage_root: Path, dataset: str, count: int) -> None:
     cli = shutil.which("kaggle")
     if cli is None:
         raise RuntimeError("Kaggle CLI is missing from the uploader image")
+    before_result = subprocess.run(
+        [cli, "datasets", "status", dataset, "--format", "json"],
+        check=True, capture_output=True, text=True,
+    )
+    before = json.loads(before_result.stdout)
+    previous_version = int(before["current_version_number"])
     message = f"Upload {count} newly archived Relay capture(s)"
     result = subprocess.run([
         cli, "datasets", "version", "-p", str(stage_root), "-m", message,
@@ -159,6 +165,60 @@ def upload_batch(stage_root: Path, dataset: str, count: int) -> None:
     if result.returncode != 0:
         detail = (result.stderr or result.stdout)[-1200:].strip()
         raise RuntimeError(f"Kaggle upload failed (exit {result.returncode}): {detail}")
+
+    expected_version = previous_version + 1
+    deadline = time.monotonic() + 6 * 60 * 60
+    final: dict[str, Any] = {}
+    while time.monotonic() < deadline:
+        status_result = subprocess.run(
+            [cli, "datasets", "status", dataset, "--format", "json"],
+            check=True, capture_output=True, text=True,
+        )
+        final = json.loads(status_result.stdout)
+        version = int(final.get("current_version_number", -1))
+        state = str(final.get("status", "")).lower()
+        if version > expected_version:
+            raise RuntimeError(
+                f"Kaggle version advanced unexpectedly to {version}; expected {expected_version}"
+            )
+        if version == expected_version and state == "ready":
+            break
+        if state in {"failed", "error", "cancelled"}:
+            raise RuntimeError(f"Kaggle version {expected_version} did not become ready: {final}")
+        time.sleep(10)
+    else:
+        raise TimeoutError(f"Kaggle version {expected_version} did not become ready within six hours")
+
+    from kaggle.api.kaggle_api_extended import KaggleApi
+
+    api = KaggleApi()
+    api.authenticate()
+    remote_names: set[str] = set()
+    page_token: str | None = None
+    while True:
+        page = api.dataset_list_files(
+            f"{dataset}/{expected_version}", page_token=page_token, page_size=200,
+        ).to_dict()
+        remote_names.update(
+            item["name"] for item in page.get("datasetFiles", []) if item.get("name")
+        )
+        page_token = page.get("nextPageToken")
+        if not page_token:
+            break
+    batch_manifest = json.loads((stage_root / "relay-upload-manifest.json").read_text())
+    required_names = {"README.md", "relay-upload-manifest.json"}
+    for item in batch_manifest.get("archives", []):
+        required_names.add(item["archive_path_in_dataset"])
+        required_names.add(item["sidecar_path_in_dataset"])
+    missing = sorted(required_names - remote_names)
+    if missing:
+        raise RuntimeError(
+            f"Kaggle version {expected_version} is Ready but missing uploaded files: {missing[:20]}"
+        )
+    print(
+        f"verified_dataset_version={expected_version} files={len(required_names)} status=ready",
+        flush=True,
+    )
 
 
 def prune_uploaded(archive_root: Path, completed: list[dict[str, Any]],
