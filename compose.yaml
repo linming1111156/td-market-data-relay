@@ -99,6 +99,31 @@ services:
       - market-data:/var/lib/td-market-data
     expose: ["8080"]
 
+  kaggle-uploader:
+    image: ghcr.io/linming1111156/td-market-data-relay:${IMAGE_TAG:-manual}
+    build: .
+    mem_limit: 512m
+    user: "10001:10001"
+    entrypoint: ["python3", "/app/scripts/kaggle_archive_uploader.py"]
+    command: ["--archive-root", "/var/lib/td-market-data/archive", "--state-root", "/var/lib/td-market-data/state", "--dataset", "minglinl99/td-market-vps-captures-increment-20261120", "--poll-seconds", "300"]
+    restart: unless-stopped
+    init: true
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    depends_on:
+      volume-init:
+        condition: service_completed_successfully
+    environment:
+      HOME: /tmp/kaggle-uploader
+      KAGGLE_CONFIG_DIR: /tmp/kaggle-uploader/.kaggle
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    volumes:
+      - market-data:/var/lib/td-market-data
+      - ./secrets/kaggle:/run/kaggle:ro
+
   cloudflared:
     image: cloudflare/cloudflared:latest
     mem_limit: 128m

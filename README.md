@@ -438,6 +438,24 @@ The retention value alone cannot prevent quota-based early deletion.
 
 Quota-driven early discards are written to a bounded loss ledger, retained for
 the same configured window, and included in the authenticated capture index.
+
+### Upload completed archives to Kaggle
+
+Compose runs a `kaggle-uploader` worker that checks the archive directory every
+five minutes. It publishes only complete `.zst` files whose sidecar hash and
+size match, then records the successful batch in the shared state directory.
+After Kaggle accepts a version, the worker removes older successfully uploaded
+archives and their sidecars, keeping the newest three. Failed uploads and
+archives without valid sidecars stay on disk for a later retry. Uploaded files
+are hard-linked into a temporary flat upload directory, so staging does not
+make another copy of the compressed data on the VPS.
+
+The worker needs a Kaggle API token at
+`/root/td-market-data-relay/secrets/kaggle/access_token` on the VPS. Create the
+file with mode `0600`, put the token in it without printing it, and restart the
+uploader container. The standard legacy `kaggle.json` credential file is also
+accepted at `secrets/kaggle/kaggle.json`. With no credential present, the
+worker remains scheduled and retains all pending archives.
 The local sync worker persists new
 loss records in `.relay-losses.jsonl` under its output root. If the VPS cannot
 record a discard safely, it keeps the capture and reports that the quota could
