@@ -412,8 +412,11 @@ the API bearer token remains required by the relay itself.
 
 ## Retention and storage bounds
 
-The relay keeps capture files raw until they are at least one hour old, then
-compresses them with zstd into the archive volume. It removes archived files at
+The relay compresses a completed capture with zstd as soon as its collector
+releases the file lock. Active captures remain raw for up to one hour, then are
+compressed after they become inactive. This moves high-volume segments closed
+at the per-file size cap out of hot storage before its quota can evict them. It
+removes archived files at
 the configured `TD_MARKET_DATA_RETENTION_SECONDS` age (73 hours by default).
 The same variable must be set in the local sync service environment so its
 reconciliation horizon matches the relay. The supported range is 73 hours to
@@ -422,9 +425,9 @@ raw hot area has a 1 GiB cap. If either cap is reached, the oldest available
 capture is discarded early to prevent unbounded disk growth. Each collector
 also has an individual 256 MiB capture limit. These are deliberate loss bounds:
 if they are reached, the API will not contain the full configured retention
-window. Set both
-`MAX_ARCHIVE_BYTES` and `MAX_HOT_BYTES` to measured values appropriate for the
-VPS disk before deployment.
+window. Compose defaults are 8 GiB for archive and 2 GiB for hot storage. Set
+both `MAX_ARCHIVE_BYTES` and `MAX_HOT_BYTES` to measured values appropriate for
+the VPS disk before deployment.
 
 For a 15-day retention window, set `TD_MARKET_DATA_RETENTION_SECONDS=1296000`
 in the VPS `.env` and the local sync service's environment file. Then size

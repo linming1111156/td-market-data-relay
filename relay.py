@@ -341,6 +341,26 @@ def capture_quality(path: Path) -> dict[str, object]:
     return quality
 
 
+def closed_capture_available(path: Path) -> bool:
+    """Return whether a recent capture has a complete footer and is no longer active."""
+    try:
+        with path.open("rb") as source:
+            try:
+                fcntl.flock(source.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            source.seek(0, os.SEEK_END)
+            size = source.tell()
+            source.seek(max(0, size - 2 * 1024 * 1024), os.SEEK_SET)
+            tail = source.read()
+            if not tail.endswith(b"\n"):
+                return False
+            footer = _capture_quality_record(tail.splitlines()[-1] + b"\n")
+            return footer.get("record_type") == "capture_stopped"
+    except (OSError, ValueError, json.JSONDecodeError):
+        return False
+
+
 def compress_old_captures() -> None:
     now = time.time()
     ARCHIVE.mkdir(parents=True, exist_ok=True)
@@ -359,7 +379,13 @@ def compress_old_captures() -> None:
             path.unlink(missing_ok=True)
             path.with_name(path.name + ".meta.json").unlink(missing_ok=True)
     for path in sorted(HOT.rglob("*.jsonl")):
-        if not path.is_file() or now - capture_started_at(path) <= HOT_SECONDS:
+        if not path.is_file():
+            continue
+        old_enough = now - capture_started_at(path) > HOT_SECONDS
+        # High-volume streams can close a segment at its byte limit well before
+        # the normal one-hour hot window. Archive those complete, unlocked
+        # segments immediately so the hot quota does not evict them first.
+        if not old_enough and not closed_capture_available(path):
             continue
         relative = path.relative_to(HOT)
         destination = ARCHIVE / relative.with_suffix(path.suffix + ".zst")
