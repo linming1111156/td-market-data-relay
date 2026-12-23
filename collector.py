@@ -986,7 +986,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--hot-root", default=os.environ.get("HOT_ROOT", "/var/lib/td-market-data/hot"))
     parser.add_argument("--max-gap-ms", type=int, default=5_000)
     parser.add_argument("--max-bytes", type=int, default=256 * 1024 * 1024)
-    parser.add_argument("--duration-seconds", type=int, default=3_600)
+    parser.add_argument("--duration-seconds", type=int, default=2_147_483_647)
     parser.add_argument("--poll-seconds", type=int, default=60)
     parser.add_argument("--cursor-root", default=os.environ.get("CURSOR_ROOT", "/var/lib/td-market-data/state"))
     return parser.parse_args()
