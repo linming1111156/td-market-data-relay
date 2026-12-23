@@ -284,6 +284,18 @@ class CaptureFile:
         self.gap_reason_counts[reason] = self.gap_reason_counts.get(reason, 0) + 1
         self.record("gap_detected", detected_at_unix_ns=now_ns(), reason=reason, **fields)
 
+    def mark_capture_limit_gap(self) -> None:
+        reason = "capture_byte_limit_boundary"
+        self.gaps += 1
+        self.gap_reason_counts[reason] = self.gap_reason_counts.get(reason, 0) + 1
+        self._write({
+            "schema": "td_public_market_capture_record",
+            "version": 1,
+            "record_type": "gap_detected",
+            "detected_at_unix_ns": now_ns(),
+            "reason": reason,
+        })
+
     def record_funding_api_error(self, error: Exception, request_start_time_ms: int) -> None:
         details = funding_api_error_details(error, self.network_proxy_mode)
         error_class = str(details["error_class"])
@@ -914,7 +926,14 @@ async def run_capture(args: argparse.Namespace) -> None:
                 retry = 1.0
             except CaptureLimit:
                 stop_reason = "capture_byte_limit"
-                break
+                capture.mark_capture_limit_gap()
+                capture.close(stop_reason)
+                print(f"capture rotated: {capture.path} reason={stop_reason} "
+                      f"records={capture.observations} gaps={capture.gaps} "
+                      f"disconnects={capture.disconnects}", flush=True)
+                capture = None
+                retry = 1.0
+                continue
             except SequenceGap as error:
                 # A sequence gap invalidates the current logical segment. Keep
                 # its evidence and close it with a non-healthy stop reason;
