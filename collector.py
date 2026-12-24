@@ -31,6 +31,7 @@ from websockets.exceptions import ConnectionClosed
 
 
 MAX_FRAME_BYTES = 1_048_576
+MAX_CAPTURE_SEGMENT_SECONDS = 3600
 QUEUE_LIMIT = 256
 UTC = dt.timezone.utc
 SOCKS5_PROXY_ENV = "TD_MARKET_DATA_SOCKS5_PROXY"
@@ -218,6 +219,7 @@ class CaptureFile:
         self.receiver_queue_limit: int | None = None
         self.receiver_queue_high_water = 0
         self.max_interframe_delay_ns = 0
+        self.segment_started_monotonic_ns = time.monotonic_ns()
         stamp = utc_stamp(now_ns())
         self.path = self.root / self.kind / self.symbol / f"{self.symbol}-{stamp}-{uuid.uuid4().hex}.jsonl"
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -252,6 +254,9 @@ class CaptureFile:
         self.bytes += len(line)
 
     def _write(self, record: dict[str, Any], reserve: int = 0) -> None:
+        if (time.monotonic_ns() - self.segment_started_monotonic_ns
+                >= MAX_CAPTURE_SEGMENT_SECONDS * 1_000_000_000):
+            self._rotate()
         line = compact_json(record)
         if self.bytes + len(line) + reserve > self.max_bytes:
             self._rotate()
@@ -772,6 +777,7 @@ async def receive_observation_session(
         session_id = uuid.uuid4().hex
         capture.record("session_connected", recorded_at_unix_ns=now_ns(), session_id=session_id, url=url)
         last_receive_mono = time.monotonic_ns()
+        last_heartbeat_mono = last_receive_mono
         while time.monotonic() < stop_at and not shutdown.is_set():
             stop_remaining = stop_at - time.monotonic()
             gap_remaining_ns = (stop_remaining * 1_000_000_000 if kind == "usdm-force-order"
@@ -787,6 +793,13 @@ async def receive_observation_session(
             except asyncio.TimeoutError:
                 if shutdown.is_set() or time.monotonic() >= stop_at:
                     break
+                if kind == "usdm-force-order":
+                    heartbeat_mono = time.monotonic_ns()
+                    if heartbeat_mono - last_heartbeat_mono >= 60_000_000_000:
+                        capture.record("collector_heartbeat", recorded_at_unix_ns=now_ns(),
+                                       session_id=session_id)
+                        last_heartbeat_mono = heartbeat_mono
+                    continue
                 gap_ns = time.monotonic_ns() - last_receive_mono
                 if kind != "usdm-force-order" and gap_ns >= max_gap_ms * 1_000_000:
                     capture.gap("websocket_receive_timeout", receive_gap_ns=gap_ns,

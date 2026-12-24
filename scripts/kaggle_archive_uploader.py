@@ -109,9 +109,9 @@ def stage_batch(stage_root: Path, dataset: str, archive_root: Path,
     (stage_root / "dataset-metadata.json").write_text(json.dumps({
         "id": f"{owner}/{slug}",
         "title": "TD VPS Live Incremental Captures 2026-12-23",
-        "subtitle": "Private BTCUSDT VPS capture batches synced from Relay",
+        "subtitle": "Private VPS market capture batches synced from Relay",
         "description": (
-            "A separate dataset for new Relay captures collected from 2026-12-23 onward. "
+            "A separate dataset for BTCUSDT and ETHUSDT Relay captures collected from 2026-12-23 onward. "
             "Each Kaggle version is one incremental batch; earlier batches remain available "
             "in dataset version history. Historical cumulative data remains in the original dataset."
         ),

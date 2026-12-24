@@ -23,6 +23,10 @@ x-collector: &collector
   volumes:
     - market-data:/var/lib/td-market-data
 
+x-eth-collector: &eth-collector
+  <<: *collector
+  image: ghcr.io/linming1111156/td-market-data-relay:${ETH_IMAGE_TAG:-${IMAGE_TAG:-manual}}
+
 services:
   volume-init:
     image: ghcr.io/linming1111156/td-market-data-relay:${IMAGE_TAG:-manual}
@@ -71,6 +75,34 @@ services:
     <<: *collector
     command: ["--kind", "usdm-open-interest", "--symbol", "${USDM_SYMBOL:-BTCUSDT}", "--poll-seconds", "5"]
 
+  spot-depth-eth:
+    <<: *eth-collector
+    command: ["--kind", "spot-depth", "--symbol", "ETHUSDT"]
+
+  usdm-depth-eth:
+    <<: *eth-collector
+    command: ["--kind", "usdm-depth", "--symbol", "ETHUSDT"]
+
+  spot-book-ticker-eth:
+    <<: *eth-collector
+    command: ["--kind", "spot-book-ticker", "--symbol", "ETHUSDT"]
+
+  usdm-book-ticker-eth:
+    <<: *eth-collector
+    command: ["--kind", "usdm-book-ticker", "--symbol", "ETHUSDT"]
+
+  usdm-funding-mark-eth:
+    <<: *eth-collector
+    command: ["--kind", "usdm-funding-mark", "--symbol", "ETHUSDT"]
+
+  usdm-force-order-eth:
+    <<: *eth-collector
+    command: ["--kind", "usdm-force-order", "--symbol", "ETHUSDT"]
+
+  usdm-open-interest-eth:
+    <<: *eth-collector
+    command: ["--kind", "usdm-open-interest", "--symbol", "ETHUSDT", "--poll-seconds", "5"]
+
   relay:
     image: ghcr.io/linming1111156/td-market-data-relay:${IMAGE_TAG:-manual}
     build: .
@@ -100,7 +132,7 @@ services:
     expose: ["8080"]
 
   kaggle-uploader:
-    image: ghcr.io/linming1111156/td-market-data-relay:${IMAGE_TAG:-manual}
+    image: ghcr.io/linming1111156/td-market-data-relay:${KAGGLE_UPLOADER_TAG:-${IMAGE_TAG:-manual}}
     build: .
     mem_limit: 512m
     user: "10001:10001"
